@@ -553,7 +553,7 @@ async def _times_setup(
         # the server loads the provider under its own module name
         loaded = sys.modules[f"{type(provider).__module__}.helpers"]
         monkeypatch.setattr(loaded, "StreamMetadata", OldStreamMetadata)
-        monkeypatch.setattr(loaded, "HAS_SONG_TIMES", False)
+        monkeypatch.setattr(loaded, "HAS_SONG_TIMES", loaded.has_song_times(OldStreamMetadata))
     details = await provider.get_stream_details("056-5067", MediaType.RADIO)
     lookups: list[str] = []
 
@@ -581,24 +581,43 @@ async def test_song_times_in_provider(
     clock = [1000.0]
     monkeypatch.setattr("radioplayer.time.time", lambda: clock[0])
     details, callback, _ = await _times_setup(
-        mass, [_feed(1000), _feed(1000), _feed(1100, "Other"), None], monkeypatch
+        mass,
+        [
+            _feed(1000),
+            _feed(1000),
+            _feed(1100, "Other"),
+            _feed(1100, "Other"),
+            _feed(1150, "Other"),
+            None,
+        ],
+        monkeypatch,
     )
     await callback(details, 0)
     first = details.stream_metadata
     assert first is not None
-    assert (first.duration, first.elapsed_time, first.elapsed_time_last_updated) == (200, 0, 1000.0)
+    assert (first.duration, first.elapsed_time, first.elapsed_time_last_updated) == (200, 1, 1001.0)
 
     # the same song later: nothing is rewritten
     clock[0] = 1005.0
     await callback(details, 5)
     assert details.stream_metadata is first
-    assert (first.elapsed_time, first.elapsed_time_last_updated) == (0, 1000.0)
+    assert (first.elapsed_time, first.elapsed_time_last_updated) == (1, 1001.0)
 
     # a new song starts with its own position
     clock[0] = 1101.0
     await callback(details, 6)
     assert details.stream_metadata is not first
     assert details.stream_metadata.elapsed_time == 1
+
+    # the same song with the same start: untouched; with a new start: new times
+    shown = details.stream_metadata
+    clock[0] = 1105.0
+    await callback(details, 7)
+    assert (shown.elapsed_time, shown.elapsed_time_last_updated) == (1, 1101.0)
+    clock[0] = 1160.0
+    await callback(details, 8)
+    assert details.stream_metadata is shown
+    assert (shown.elapsed_time, shown.elapsed_time_last_updated) == (10, 1160.0)
 
     # the feed is down: the stream's title, no times
     details.data[STREAMDETAILS_INBAND_TITLE_KEY] = "Other - Song"

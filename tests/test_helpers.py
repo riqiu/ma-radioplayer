@@ -394,7 +394,9 @@ def test_song_times_clamped() -> None:
     late = parse_now_playing(_events(_song()), STOP + 10)
     assert early is not None
     assert late is not None
-    assert early.elapsed_time == 0
+    # never 0: servers 2.7 and 2.8 take that for no time
+    assert early.elapsed_time == 1
+    assert early.elapsed_time_last_updated == START - 5 + 1
     assert late.elapsed_time == late.duration == STOP - START
 
 
@@ -437,7 +439,7 @@ def test_old_models(monkeypatch: pytest.MonkeyPatch) -> None:
         uri: str | None = None
 
     monkeypatch.setattr(helpers, "StreamMetadata", OldStreamMetadata)
-    monkeypatch.setattr(helpers, "HAS_SONG_TIMES", False)
+    monkeypatch.setattr(helpers, "HAS_SONG_TIMES", helpers.has_song_times(OldStreamMetadata))
     song = parse_now_playing(_events({**_song(), "serviceDescription": "Slogan"}), START + 10)
     between = parse_now_playing(_events(BETWEEN_SONGS), START)
     assert song is not None

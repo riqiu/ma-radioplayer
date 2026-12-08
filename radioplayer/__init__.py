@@ -69,6 +69,7 @@ from .helpers import (
     parse_stations,
     poll_seconds,
     service_languages,
+    song_times_changed,
     split_stations,
     split_stream_title,
     station_prefix,
@@ -481,6 +482,9 @@ class RadioplayerProvider(MusicProvider):
             # keep a cover the server found, unless the feed has one by now
             if current and metadata and metadata.image_url:
                 current.image_url = metadata.image_url
+            # the same song played again has other times
+            if current and metadata and song_times_changed(current, metadata):
+                copy_song_times(metadata, current)
             return
         streamdetails.stream_metadata = metadata
         if metadata and metadata.artist and not metadata.image_url:

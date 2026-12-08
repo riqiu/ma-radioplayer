@@ -107,9 +107,19 @@ COVER_PATH = "/coverArt/"
 # what the feed says plays stays true this long after its end time, as the stream lags
 STALE_AFTER_SECONDS = 30
 
+
 # older servers have fewer fields on StreamMetadata; the times are sent only as a set
-_METADATA_FIELDS = {f.name for f in fields(StreamMetadata)}
-HAS_SONG_TIMES = {"duration", "elapsed_time", "elapsed_time_last_updated"} <= _METADATA_FIELDS
+def has_song_times(metadata_class: type) -> bool:
+    """
+    Return whether a StreamMetadata class has all the fields that carry the progress of a song.
+
+    :param metadata_class: The StreamMetadata class of the server.
+    """
+    names = {f.name for f in fields(metadata_class)}
+    return {"duration", "elapsed_time", "elapsed_time_last_updated"} <= names
+
+
+HAS_SONG_TIMES = has_song_times(StreamMetadata)
 # the bounds for the pause the feed asks for before the next question (pollNext)
 MIN_POLL_SECONDS = 10
 MAX_POLL_SECONDS = 300
@@ -420,13 +430,15 @@ def parse_now_playing(events: dict[str, Any], now: float) -> StreamMetadata | No
     if is_song and (stop is None or now <= stop + STALE_AFTER_SECONDS):
         cover = image if image and COVER_PATH in image else None
         start = _epoch(current.get("startTime")) if HAS_SONG_TIMES else None
-        if start is not None and stop is not None and stop > start:
+        if start is not None and stop is not None and stop - start >= 1:
             duration = round(stop - start)
             elapsed = min(max(now - start, 0), duration)
-            # whole seconds, as older and newer servers type them differently
+            # whole seconds, as older and newer servers type them differently; at least 1,
+            # as servers 2.7 and 2.8 take an elapsed time of 0 for none and show the queue's
+            whole = max(int(elapsed), 1)
             extra["duration"] = duration
-            extra["elapsed_time"] = int(elapsed)
-            extra["elapsed_time_last_updated"] = now - (elapsed - int(elapsed))
+            extra["elapsed_time"] = whole
+            extra["elapsed_time_last_updated"] = now - elapsed + whole
         return StreamMetadata(title=title, artist=artist or None, image_url=cover, **extra)
     station_title = _text(current.get("serviceName"))
     if is_song or not (title or station_title):
@@ -434,6 +446,26 @@ def parse_now_playing(events: dict[str, Any], now: float) -> StreamMetadata | No
         return None
     logo = image if image and COVER_PATH not in image else None
     return StreamMetadata(title=title or station_title, image_url=logo)
+
+
+def song_times_changed(current: StreamMetadata, new: StreamMetadata) -> bool:
+    """
+    Return whether a new metadata of the same song has other times, as for a song played again.
+
+    :param current: The metadata shown.
+    :param new: The metadata made from the feed.
+    """
+    if not HAS_SONG_TIMES or new.elapsed_time is None or new.elapsed_time_last_updated is None:
+        return False
+    if current.elapsed_time is None or current.elapsed_time_last_updated is None:
+        return True
+    if current.duration != new.duration:
+        return True
+    if new.elapsed_time >= (new.duration or 0):
+        # held after the end: the position stays at the end
+        return False
+    shown = current.elapsed_time_last_updated - current.elapsed_time
+    return abs(shown - (new.elapsed_time_last_updated - new.elapsed_time)) > 1
 
 
 def copy_song_times(source: StreamMetadata, target: StreamMetadata) -> None:
