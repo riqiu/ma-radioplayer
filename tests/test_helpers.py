@@ -1,9 +1,9 @@
 """Tests of the parsing of the settings and of the feed, with answers shaped like the real ones."""
 
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from music_assistant_models.streamdetails import StreamMetadata
 
 from radioplayer import helpers
 from radioplayer.helpers import (
@@ -422,25 +422,30 @@ def test_song_without_usable_times(times: dict[str, str]) -> None:
     )
 
 
-def test_description() -> None:
-    """The slogan of the station goes with a song and with the station alone."""
-    song = parse_now_playing(_events({**_song(), "serviceDescription": "Music Matters"}), START)
+def test_old_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Models of Music Assistant 2.6 (only a duration) get exactly what version 0.5.2 sent."""
+
+    @dataclass
+    class OldStreamMetadata:
+        """StreamMetadata of music_assistant_models 1.1.47."""
+
+        title: str
+        artist: str | None = None
+        album: str | None = None
+        image_url: str | None = None
+        duration: int | None = None
+        uri: str | None = None
+
+    monkeypatch.setattr(helpers, "StreamMetadata", OldStreamMetadata)
+    monkeypatch.setattr(helpers, "HAS_SONG_TIMES", False)
+    song = parse_now_playing(_events({**_song(), "serviceDescription": "Slogan"}), START + 10)
     between = parse_now_playing(_events(BETWEEN_SONGS), START)
     assert song is not None
     assert between is not None
-    assert song.description == "Music Matters"
-    assert between.description == "Music Matters"
-    assert between.duration is None
-
-
-def test_old_server_has_no_extras(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A server whose StreamMetadata lacks the fields gets exactly what version 0.5.2 sent."""
-    monkeypatch.setattr(helpers, "HAS_SONG_TIMES", False)
-    monkeypatch.setattr(helpers, "HAS_DESCRIPTION", False)
-    metadata = parse_now_playing(_events({**_song(), "serviceDescription": "Slogan"}), START + 10)
-    assert metadata == StreamMetadata(title="Arme Joe", artist="NOORDKAAP", image_url=COVER)
-    assert helpers.current_song_start(_events(_song())) is None
-    shown = StreamMetadata(title="x")
-    assert metadata is not None
-    copy_song_times(metadata, shown)
-    assert shown == StreamMetadata(title="x")
+    assert vars(song) == vars(
+        OldStreamMetadata(title="Arme Joe", artist="NOORDKAAP", image_url=COVER)
+    )
+    assert vars(between) == vars(OldStreamMetadata(title="Willy", image_url=LOGO))
+    shown = OldStreamMetadata(title="x")
+    copy_song_times(song, shown)  # type: ignore[arg-type]
+    assert shown == OldStreamMetadata(title="x")

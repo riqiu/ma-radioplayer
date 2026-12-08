@@ -15,10 +15,9 @@ the programme.
 - **During a song:** the artist, the title and the cover from Radioplayer. When the feed only
   has the station logo for that song, Music Assistant looks for a cover itself, as it does for
   other radio stations.
-- **Progress and slogan:** when the feed gives the start and the end of the song, the player
-  shows how far the song is and how long it lasts, and the slogan of the station goes with it.
-  Servers whose Music Assistant is too old for these fields show the artist, title and cover
-  as before.
+- **Progress:** when the feed gives the start and the end of the song, the player shows how
+  far the song is and how long it lasts. Servers whose Music Assistant is too old for these
+  fields (before 2.7) show the artist, title and cover as before.
 - **Between songs** (adverts, news, talk): the name of the programme or the station, with its
   logo, and no artist.
 - **When the feed can't be reached:** the title the stream carries, as for any other radio

@@ -110,7 +110,6 @@ STALE_AFTER_SECONDS = 30
 # older servers have fewer fields on StreamMetadata; the times are sent only as a set
 _METADATA_FIELDS = {f.name for f in fields(StreamMetadata)}
 HAS_SONG_TIMES = {"duration", "elapsed_time", "elapsed_time_last_updated"} <= _METADATA_FIELDS
-HAS_DESCRIPTION = "description" in _METADATA_FIELDS
 # the bounds for the pause the feed asks for before the next question (pollNext)
 MIN_POLL_SECONDS = 10
 MAX_POLL_SECONDS = 300
@@ -418,11 +417,9 @@ def parse_now_playing(events: dict[str, Any], now: float) -> StreamMetadata | No
     stop = _epoch(current.get("stopTime"))
     is_song = current.get("song") is True and bool(title)
     extra: dict[str, Any] = {}
-    if HAS_DESCRIPTION:
-        extra["description"] = _text(current.get("serviceDescription")) or None
     if is_song and (stop is None or now <= stop + STALE_AFTER_SECONDS):
         cover = image if image and COVER_PATH in image else None
-        start = current_song_start(events)
+        start = _epoch(current.get("startTime")) if HAS_SONG_TIMES else None
         if start is not None and stop is not None and stop > start:
             duration = round(stop - start)
             elapsed = min(max(now - start, 0), duration)
@@ -436,25 +433,12 @@ def parse_now_playing(events: dict[str, Any], now: float) -> StreamMetadata | No
         # an ended song still names its cover, never the logo, so it shows nothing
         return None
     logo = image if image and COVER_PATH not in image else None
-    return StreamMetadata(title=title or station_title, image_url=logo, **extra)
-
-
-def current_song_start(events: dict[str, Any] | None) -> float | None:
-    """
-    Return when the song on air started, None without one or when the server can't show times.
-
-    :param events: The answer of the events feed, or None when it can't be reached.
-    """
-    if not HAS_SONG_TIMES or events is None:
-        return None
-    results = events.get("results")
-    current = results.get("now") if isinstance(results, dict) else None
-    return _epoch(current.get("startTime")) if isinstance(current, dict) else None
+    return StreamMetadata(title=title or station_title, image_url=logo)
 
 
 def copy_song_times(source: StreamMetadata, target: StreamMetadata) -> None:
     """
-    Put the progress and the slogan of one metadata on another, as far as the server has them.
+    Put the progress of one metadata on another, as far as the server has the fields.
 
     :param source: The metadata made from the feed.
     :param target: The metadata shown, which the server may have rebuilt without them.
@@ -463,8 +447,6 @@ def copy_song_times(source: StreamMetadata, target: StreamMetadata) -> None:
         target.duration = source.duration
         target.elapsed_time = source.elapsed_time
         target.elapsed_time_last_updated = source.elapsed_time_last_updated
-    if HAS_DESCRIPTION:
-        target.description = source.description
 
 
 def parse_history(events: Any) -> list[tuple[str, str | None, str, str | None]]:

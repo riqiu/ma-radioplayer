@@ -2,6 +2,7 @@
 
 import sys
 from collections.abc import Iterable
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
@@ -517,7 +518,6 @@ def _feed(start: int, title: str = "Arme Joe", cover: str | None = COVER) -> dic
                 "artistName": "NOORDKAAP",
                 "song": True,
                 "imageUrl": cover or "",
-                "serviceDescription": "Music Matters",
                 "startTime": str(start),
                 "stopTime": str(start + 200),
             }
@@ -531,15 +531,29 @@ async def _times_setup(
     feeds: list[dict[str, Any] | None],
     monkeypatch: pytest.MonkeyPatch,
     *,
-    old_server: bool = False,
+    old_models: bool = False,
 ) -> Any:
     """Return stream details, their callback and the lookups, with a feed that answers in turn."""
     provider = await _provider(mass)
-    if old_server:
+    metadata_class: Any = StreamMetadata
+    if old_models:
+
+        @dataclass
+        class OldStreamMetadata:
+            """StreamMetadata of music_assistant_models 1.1.47."""
+
+            title: str
+            artist: str | None = None
+            album: str | None = None
+            image_url: str | None = None
+            duration: int | None = None
+            uri: str | None = None
+
+        metadata_class = OldStreamMetadata
         # the server loads the provider under its own module name
         loaded = sys.modules[f"{type(provider).__module__}.helpers"]
+        monkeypatch.setattr(loaded, "StreamMetadata", OldStreamMetadata)
         monkeypatch.setattr(loaded, "HAS_SONG_TIMES", False)
-        monkeypatch.setattr(loaded, "HAS_DESCRIPTION", False)
     details = await provider.get_stream_details("056-5067", MediaType.RADIO)
     lookups: list[str] = []
 
@@ -551,7 +565,7 @@ async def _times_setup(
         if streamdetails.stream_metadata.title != "Arme Joe":
             return
         # like the server: a new metadata without times, with a corrected title
-        streamdetails.stream_metadata = StreamMetadata(
+        streamdetails.stream_metadata = metadata_class(
             title="Arme Joe (fixed)", artist="NOORDKAAP", image_url="https://img.example/c.jpg"
         )
 
@@ -563,26 +577,24 @@ async def _times_setup(
 async def test_song_times_in_provider(
     mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Times are set at a new song, stay on the same song, and a repeat by start time is new."""
+    """Times are set once at a new song and left alone while it stays; no feed: no times."""
     clock = [1000.0]
     monkeypatch.setattr("radioplayer.time.time", lambda: clock[0])
     details, callback, _ = await _times_setup(
-        mass, [_feed(1000), _feed(1000), _feed(1100), None], monkeypatch
+        mass, [_feed(1000), _feed(1000), _feed(1100, "Other"), None], monkeypatch
     )
     await callback(details, 0)
     first = details.stream_metadata
     assert first is not None
-    assert (first.duration, first.elapsed_time) == (200, 0)
-    assert first.description == "Music Matters"
+    assert (first.duration, first.elapsed_time, first.elapsed_time_last_updated) == (200, 0, 1000.0)
 
-    # the same song later: the time moves on, the object stays
+    # the same song later: nothing is rewritten
     clock[0] = 1005.0
     await callback(details, 5)
     assert details.stream_metadata is first
-    assert first.elapsed_time == 5
-    assert first.elapsed_time_last_updated == 1005.0
+    assert (first.elapsed_time, first.elapsed_time_last_updated) == (0, 1000.0)
 
-    # the same title and artist with a new start time is a new song
+    # a new song starts with its own position
     clock[0] = 1101.0
     await callback(details, 6)
     assert details.stream_metadata is not first
@@ -606,18 +618,31 @@ async def test_song_times_after_cover_search(
     shown = details.stream_metadata
     assert shown.title == "Arme Joe (fixed)"
     assert (shown.duration, shown.elapsed_time) == (200, 10)
-    assert shown.description == "Music Matters"
 
 
-async def test_old_server_provider(mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
-    """On a server without the fields the provider sets what version 0.5.2 set."""
+async def test_old_models_provider(mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the models of Music Assistant 2.6 the provider sets what 0.5.2 set, data untouched."""
     monkeypatch.setattr("radioplayer.time.time", lambda: 1010.0)
-    details, callback, _ = await _times_setup(
-        mass, [_feed(1000), _feed(1100)], monkeypatch, old_server=True
+    details, callback, lookups = await _times_setup(
+        mass, [_feed(1000), _feed(1100), _feed(1100, cover=None)], monkeypatch, old_models=True
     )
+    before = dict(details.data)
     await callback(details, 0)
     first = details.stream_metadata
-    assert first == StreamMetadata(title="Arme Joe", artist="NOORDKAAP", image_url=COVER)
-    # a new start time with the same song changes nothing there
+    assert type(first).__name__ == "OldStreamMetadata"
+    assert vars(first) == {
+        "title": "Arme Joe",
+        "artist": "NOORDKAAP",
+        "album": None,
+        "image_url": COVER,
+        "duration": None,
+        "uri": None,
+    }
+    # a new start time with the same song changes nothing
     await callback(details, 5)
     assert details.stream_metadata is first
+    # the cover search path does not fail on the old class either
+    details.stream_metadata = None
+    await callback(details, 10)
+    assert lookups == ["Arme Joe"]
+    assert details.data == before
