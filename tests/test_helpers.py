@@ -3,12 +3,15 @@
 from typing import Any
 
 import pytest
+from music_assistant_models.streamdetails import StreamMetadata
 
+from radioplayer import helpers
 from radioplayer.helpers import (
     DEFAULT_POLL_SECONDS,
     MAX_POLL_SECONDS,
     MIN_POLL_SECONDS,
     STALE_AFTER_SECONDS,
+    copy_song_times,
     default_countries,
     parse_history,
     parse_item_id,
@@ -373,3 +376,71 @@ def test_service() -> None:
 def test_default_countries(timezone: str, locale: str, countries: list[str]) -> None:
     """The default country is the one of the server, when Radioplayer runs there."""
     assert default_countries(timezone, locale) == countries
+
+
+def test_song_times() -> None:
+    """A song with a start and a stop time carries its length and how far it is."""
+    metadata = parse_now_playing(_events(_song()), START + 10.4)
+    assert metadata is not None
+    assert metadata.duration == STOP - START
+    assert metadata.elapsed_time == 10
+    # whole seconds, the rest sits in the time of the update
+    assert metadata.elapsed_time_last_updated == pytest.approx(START + 10)
+
+
+def test_song_times_clamped() -> None:
+    """Before the start the song is at 0, and in the grace after the stop at its end."""
+    early = parse_now_playing(_events(_song()), START - 5)
+    late = parse_now_playing(_events(_song()), STOP + 10)
+    assert early is not None
+    assert late is not None
+    assert early.elapsed_time == 0
+    assert late.elapsed_time == late.duration == STOP - START
+
+
+def test_song_held_after_stop() -> None:
+    """The song stays, with its times, until the grace after its stop is over."""
+    held = parse_now_playing(_events(_song()), STOP + STALE_AFTER_SECONDS)
+    assert held is not None
+    assert (held.title, held.elapsed_time) == ("Arme Joe", STOP - START)
+    assert parse_now_playing(_events(_song()), STOP + STALE_AFTER_SECONDS + 1) is None
+
+
+@pytest.mark.parametrize(
+    "times",
+    [{"startTime": ""}, {"stopTime": ""}, {"stopTime": str(START)}, {"stopTime": str(START - 1)}],
+)
+def test_song_without_usable_times(times: dict[str, str]) -> None:
+    """A feed without times, or with a stop before the start, shows no progress."""
+    metadata = parse_now_playing(_events({**_song(), **times}), START + 10)
+    assert metadata is not None
+    assert metadata.title == "Arme Joe"
+    assert (metadata.duration, metadata.elapsed_time, metadata.elapsed_time_last_updated) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_description() -> None:
+    """The slogan of the station goes with a song and with the station alone."""
+    song = parse_now_playing(_events({**_song(), "serviceDescription": "Music Matters"}), START)
+    between = parse_now_playing(_events(BETWEEN_SONGS), START)
+    assert song is not None
+    assert between is not None
+    assert song.description == "Music Matters"
+    assert between.description == "Music Matters"
+    assert between.duration is None
+
+
+def test_old_server_has_no_extras(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server whose StreamMetadata lacks the fields gets exactly what version 0.5.2 sent."""
+    monkeypatch.setattr(helpers, "HAS_SONG_TIMES", False)
+    monkeypatch.setattr(helpers, "HAS_DESCRIPTION", False)
+    metadata = parse_now_playing(_events({**_song(), "serviceDescription": "Slogan"}), START + 10)
+    assert metadata == StreamMetadata(title="Arme Joe", artist="NOORDKAAP", image_url=COVER)
+    assert helpers.current_song_start(_events(_song())) is None
+    shown = StreamMetadata(title="x")
+    assert metadata is not None
+    copy_song_times(metadata, shown)
+    assert shown == StreamMetadata(title="x")

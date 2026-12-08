@@ -56,6 +56,8 @@ from .helpers import (
     COUNTRIES,
     LANGUAGES,
     Station,
+    copy_song_times,
+    current_song_start,
     default_countries,
     parse_history,
     parse_item_id,
@@ -114,6 +116,7 @@ FEED_RETRY_SECONDS: Final[int] = 60
 # how often the server asks the provider what plays; the feed itself is asked at most
 # as often as it says (pollNext), whatever the number of players on the station
 STREAM_METADATA_UPDATE_INTERVAL: Final[int] = 5
+SONG_START_KEY: Final = "radioplayer_song_start"
 
 
 async def setup(
@@ -476,14 +479,23 @@ class RadioplayerProvider(MusicProvider):
         else:
             metadata = parse_now_playing(events, time.time())
         current = streamdetails.stream_metadata
-        if _same_item(current, metadata):
-            # keep a cover the server found, unless the feed has one by now
-            if current and metadata and metadata.image_url:
-                current.image_url = metadata.image_url
+        data = streamdetails.data
+        start = current_song_start(events)
+        # the same song again has a new start time; without times the start is always None
+        if _same_item(current, metadata) and data.get(SONG_START_KEY) == start:
+            if current and metadata:
+                # keep a cover the server found, unless the feed has one by now
+                if metadata.image_url:
+                    current.image_url = metadata.image_url
+                copy_song_times(metadata, current)
             return
         streamdetails.stream_metadata = metadata
+        data[SONG_START_KEY] = start
         if metadata and metadata.artist and not metadata.image_url:
             await self.mass.metadata.update_radio_stream_artwork(streamdetails)
+            # the cover search rebuilds the metadata without the times
+            if metadata and (shown := streamdetails.stream_metadata) is not None:
+                copy_song_times(metadata, shown)
 
     async def _events(self, country: str, rp_id: str) -> dict[str, Any] | None:
         """Return the last answer of the feed for a station, asking again once it is due."""
