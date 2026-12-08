@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from music_assistant_models.streamdetails import StreamMetadata
 
 from radioplayer import helpers
 from radioplayer.helpers import (
@@ -24,6 +25,7 @@ from radioplayer.helpers import (
     parse_stations,
     poll_seconds,
     service_languages,
+    song_times_changed,
     split_stream_title,
     station_prefix,
 )
@@ -451,3 +453,31 @@ def test_old_models(monkeypatch: pytest.MonkeyPatch) -> None:
     shown = OldStreamMetadata(title="x")
     copy_song_times(song, shown)  # type: ignore[arg-type]
     assert shown == OldStreamMetadata(title="x")
+
+
+def _timed(now: float, start: float = START) -> StreamMetadata:
+    """Return the song as parsed at a time, with the start given."""
+    metadata = parse_now_playing(
+        _events({**_song(), "startTime": str(start), "stopTime": str(start + STOP - START)}), now
+    )
+    assert metadata is not None
+    return metadata
+
+
+def test_song_times_changed() -> None:
+    """Times are rewritten for a song played again and for a first set, never for a held song."""
+    shown = _timed(START + 10)
+    # the same song a tick later, and held after its end: nothing to rewrite
+    assert not song_times_changed(shown, _timed(START + 15))
+    assert not song_times_changed(_timed(STOP), _timed(STOP + 5))
+    # the song again with a new start, while the old one is held
+    assert song_times_changed(_timed(STOP), _timed(STOP + 8, STOP + 5))
+    # shown without times, new with
+    assert song_times_changed(StreamMetadata(title="Arme Joe"), shown)
+    # new without times
+    assert not song_times_changed(shown, StreamMetadata(title="Arme Joe"))
+
+
+def test_song_times_ahead_of_the_start() -> None:
+    """A feed ahead of the start of the song does not rewrite the times on every update."""
+    assert not song_times_changed(_timed(START - 10), _timed(START - 5))

@@ -457,6 +457,9 @@ def song_times_changed(current: StreamMetadata, new: StreamMetadata) -> bool:
     """
     if not HAS_SONG_TIMES or new.elapsed_time is None or new.elapsed_time_last_updated is None:
         return False
+    if new.elapsed_time <= 1:
+        # at the very start (or the feed is ahead of it) the start moves with every update
+        return False
     if current.elapsed_time is None or current.elapsed_time_last_updated is None:
         return True
     if current.duration != new.duration:
