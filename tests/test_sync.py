@@ -404,8 +404,8 @@ def test_heard_song_overrides_the_clock() -> None:
     held = shown_item([first, second], [], None, 1130, 20)
     assert held is not None
     assert held.item == second
-    flip = Flip("ART - First", 1130, first=True)
-    heard = shown_item([first, second], [flip], held, 1131, 20)
+    flip = Flip("ART - First", 1131, first=True)
+    heard = shown_item([first, second], [flip], held, 1132, 20)
     assert heard is not None
     assert (heard.item, heard.icy) == (first, True)
 
@@ -418,3 +418,19 @@ def test_first_accepted_title_is_the_tune_in() -> None:
     session.observe(_data((100, 561, "NEW - Two")), 61, 1061, 561)
     session.observe(_data(now="NEW - Two"), 100, 1100, 600)
     assert [f.first for f in session.flips] == [True, False]
+
+
+def test_old_flip_does_not_return_after_the_hold() -> None:
+    """On a proven station, a song the clock chose after a hold is not replaced by an old flip."""
+    s1 = Item(1000, 1200, "Song One", "ART", None)
+    s2 = Item(1200, 1500, "Song Two", "ART", None)
+    jingle = Item(1300, 1315, "Jingle", "STATION", None)
+    flip = Flip("ART - Song One", 1010)
+    held = shown_item([s1], [flip], None, 1011, 20, proven=True)
+    # the hold ends at 1210; the clock then shows song two, while the old flip is still kept
+    timeline = [s1, s2, jingle]
+    held = shown_item(timeline, [flip], held, 1230, 20, proven=True)
+    assert held is not None
+    assert (held.item, held.icy) == (s2, False)
+    for now in (1325, 1340):
+        assert shown_item(timeline, [flip], held, now, 20, proven=True) == held

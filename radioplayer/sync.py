@@ -300,7 +300,7 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
         return held
     if proven and (text := _text_held(songs, flips, held, now)):
         return text
-    return _clock_held(songs, held, now - delay)
+    return _clock_held(songs, held, now, now - delay)
 
 
 def _steps_back(held: Held | None, item: Item) -> bool:
@@ -320,6 +320,8 @@ def _steps_back(held: Held | None, item: Item) -> bool:
 def _flip_held(songs: list[Item], flips: Sequence[Flip], held: Held | None) -> Held | None:
     """Return the song shown after the flips: the latest song they name, or what was shown."""
     for flip in flips:
+        if held and flip.time <= held.flip_time:
+            continue
         item = _match(songs, flip)
         # a heard song overrides the clock, which is a guess, but never goes back on another heard
         if item is None or (held and held.icy and _steps_back(held, item)):
@@ -346,7 +348,7 @@ def _text_held(
     return Held(None, None, until, icy=True, text=fresh[-1].title, flip_time=fresh[-1].time)
 
 
-def _clock_held(songs: list[Item], held: Held | None, behind: float) -> Held | None:
+def _clock_held(songs: list[Item], held: Held | None, now: float, behind: float) -> Held | None:
     """Return the song that played at a time, without a bar; the one shown while it still plays."""
     covering = [item for item in songs if item.start <= behind < item.stop]
     if not covering:
@@ -358,7 +360,8 @@ def _clock_held(songs: list[Item], held: Held | None, behind: float) -> Held | N
         return held
     if _steps_back(held, item):
         return None if held and held.icy else held
-    return Held(item, None, item.stop)
+    # made now: the flips before this moment were weighed when the clock chose it
+    return Held(item, None, item.stop, flip_time=now)
 
 
 def metadata_of(held: Held, now: float) -> StreamMetadata | None:
