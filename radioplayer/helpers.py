@@ -526,6 +526,26 @@ class Item:
         return round(self.stop - self.start)
 
 
+def timed_item(raw: Any) -> Item | None:
+    """
+    Return a song of the feed with its start and end, or None when it lacks either.
+
+    :param raw: One item of the events feed.
+    """
+    if not isinstance(raw, dict) or raw.get("song") is not True:
+        return None
+    title, start, stop = (
+        _text(raw.get("name")),
+        _epoch(raw.get("startTime")),
+        _epoch(raw.get("stopTime")),
+    )
+    if not title or start is None or stop is None or stop - start < 1:
+        return None
+    return Item(
+        start, stop, title, _text(raw.get("artistName")), _text(raw.get("imageUrl")) or None
+    )
+
+
 def timed_items(events: Any) -> list[Item]:
     """
     Return the songs of a feed answer that have a start and an end, oldest first.
@@ -538,15 +558,7 @@ def timed_items(events: Any) -> list[Item]:
         return []
     previous = results.get("previous")
     listed = [*(previous if isinstance(previous, list) else []), results.get("now")]
-    found: dict[float, Item] = {}
-    for raw in listed:
-        if not isinstance(raw, dict) or raw.get("song") is not True:
-            continue
-        title, start, stop = _text(raw.get("name")), _epoch(raw.get("startTime")), None
-        stop = _epoch(raw.get("stopTime"))
-        if title and start is not None and stop is not None and stop - start >= 1:
-            image = _text(raw.get("imageUrl")) or None
-            found[start] = Item(start, stop, title, _text(raw.get("artistName")), image)
+    found = {item.start: item for raw in listed if (item := timed_item(raw))}
     return [found[start] for start in sorted(found)]
 
 

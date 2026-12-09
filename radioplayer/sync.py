@@ -28,7 +28,7 @@ from . import helpers
 from .helpers import Item, timed_items
 
 if TYPE_CHECKING:
-    from music_assistant_models.streamdetails import StreamDetails
+    from music_assistant_models.streamdetails import StreamDetails, StreamMetadata
 
 from music_assistant.controllers.streams import constants
 from music_assistant.controllers.streams.constants import STREAMDETAILS_INBAND_TITLE_KEY
@@ -110,7 +110,7 @@ class Session:
     # titles waiting in the server, with the time they were read (monotonic)
     snapshot: dict[str, float] = field(default_factory=dict)
     # what the last callback made from the feed, to see whether it changed
-    last_metadata: Any = None
+    last_metadata: StreamMetadata | None = None
 
     def observe(self, data: dict[str, Any], elapsed: float, now: float, mono: float) -> None:
         """
@@ -267,7 +267,7 @@ def _clock_held(songs: list[Item], held: Held | None, behind: float) -> Held | N
     return held if held and held.item == item else Held(item, None, item.stop)
 
 
-def metadata_of(held: Held, now: float) -> Any:
+def metadata_of(held: Held, now: float) -> StreamMetadata | None:
     """
     Return the stream metadata of what is shown.
 
