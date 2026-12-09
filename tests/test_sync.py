@@ -1,0 +1,276 @@
+"""Tests of the decision which song to show, with real answers of the feed."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from music_assistant.controllers.streams.constants import STREAMDETAILS_INBAND_TITLE_KEY
+from radioplayer import helpers, sync
+from radioplayer.helpers import Item, timed_items
+from radioplayer.sync import Flip, Session, names_item, shown_item
+
+FEEDS = Path(__file__).parent / "feeds"
+# De Tijdloze: Madcon from 1796764217 to 1796764431, Tubeway Army up to 1796764746
+MADCON = 1796764217
+TUBEWAY = 1796764431
+IN_TUBEWAY = "TUBEWAY ARMY - Are 'friends' electric?"
+IN_MADCON = "MADCON - Beggin"
+
+
+def _feed(name: str) -> dict[str, Any]:
+    """Return a real answer of the feed."""
+    answer = json.loads((FEEDS / f"{name}.json").read_text(encoding="utf-8"))
+    assert isinstance(answer, dict)
+    return answer
+
+
+@pytest.fixture
+def songs() -> list[Item]:
+    """Return the timed songs of the Tijdloze answer."""
+    return timed_items(_feed("tijdloze"))
+
+
+def _item(title: str, artist: str = "ARTIST", start: float = 0, stop: float = 200) -> Item:
+    return Item(start, stop, title, artist, None)
+
+
+def test_timed_items(songs: list[Item]) -> None:
+    """The songs come oldest first, each once; a now without times or song adds none."""
+    starts = [item.start for item in songs]
+    assert starts == sorted(set(starts))
+    assert (songs[-1].title, songs[-1].duration) == ("Are 'friends' electric?", 315)
+    beat = timed_items(_feed("beat"))
+    # the answer has a station item as now, and a jingle that overlaps the next song
+    assert beat[-1].title == "Beat XMAS Sounders"
+    assert timed_items(None) == []
+    assert timed_items({"results": {"now": {"song": True, "name": "No times"}}}) == []
+
+
+@pytest.mark.parametrize(
+    ("item", "text", "named"),
+    [
+        (_item("Beggin", "MADCON"), "MADCON - Beggin", True),
+        # the order and the other words do not matter
+        (_item("Beggin", "MADCON"), "Beggin (Madcon) [Radio Edit]", True),
+        (
+            _item("Peace On Earth", "BING CROSBY and DAVID BOWIE"),
+            "Bing Crosby & David Bowie - Peace On Earth",
+            True,
+        ),
+        (_item("Zou ik", "BRÉEL"), "breel - zou ik", True),
+        # accents on either side, and punctuation
+        (
+            _item("Who am I (what's my name)?", "SNOOP DOGGY DOGG"),
+            "Snoop Doggy Dogg - Who am I whats my name",
+            True,
+        ),
+        # an advert, an id and a station name name no song
+        (_item("Beggin", "MADCON"), "Advert - Go to the shop now", False),
+        (_item("Beggin", "MADCON"), "17537 - 15706", False),
+        (_item("Beggin", "MADCON"), "De Tijdloze", False),
+        # the artist is needed too
+        (_item("Beggin", "MADCON"), "Frankie Valli - Beggin", False),
+        # a short title is found in more texts than it names
+        (_item("Go", "MADCON"), "Another - Go", False),
+        (_item("Go", "MADCON"), "Madcon - Go", True),
+        (_item("Go", ""), "Madcon - Go", False),
+        (_item("Beggin", ""), "Madcon - Beggin", True),
+    ],
+)
+def test_names_item(item: Item, text: str, named: bool) -> None:  # noqa: FBT001
+    """A title of the stream names a song when both its title and its artist are in it."""
+    assert names_item(item, text) is named
+
+
+def test_flip_shows_the_heard_song(songs: list[Item]) -> None:
+    """A flip that names the song shows it with a bar that starts at the flip."""
+    flip = Flip(IN_TUBEWAY, TUBEWAY + 40)
+    held = shown_item(songs, [flip], None, TUBEWAY + 45, 20)
+    assert held is not None
+    assert held.item == songs[-1]
+    assert (held.heard, held.icy) == (TUBEWAY + 40, True)
+    shown = sync.metadata_of(held, TUBEWAY + 45)
+    assert shown.artist == "TUBEWAY ARMY"
+    assert (shown.duration, shown.elapsed_time) == (315, 5)
+    assert shown.elapsed_time_last_updated == TUBEWAY + 45
+    # the cover of the feed is shown
+    assert shown.image_url is not None
+    assert "/coverArt/" in shown.image_url
+    # a song waits for its end and a margin, then the feed's own item or the station shows
+    held = shown_item(songs, [flip], held, TUBEWAY + 40 + 315 + 5, 20)
+    assert held is not None
+    assert held.icy
+    assert shown_item(songs, [flip], held, TUBEWAY + 40 + 315 + 11, 20) is None
+
+
+def test_tune_in_has_no_bar(songs: list[Item]) -> None:
+    """The first title of a stream is the song playing, not its start: no bar until a real flip."""
+    first = Flip(IN_MADCON, MADCON + 100, first=True)
+    held = shown_item(songs, [first], None, MADCON + 101, 20)
+    assert held is not None
+    assert (held.item, held.heard) == (songs[-2], None)
+    shown = sync.metadata_of(held, MADCON + 101)
+    assert (shown.title, shown.duration, shown.elapsed_time) == ("Beggin", None, None)
+    # the next song's flip is a boundary: a bar from it
+    held = shown_item(songs, [first, Flip(IN_TUBEWAY, TUBEWAY + 8)], held, TUBEWAY + 9, 20)
+    assert held is not None
+    assert (held.item, held.heard) == (songs[-1], TUBEWAY + 8)
+
+
+def test_flip_rules(songs: list[Item]) -> None:
+    """A flip names a song only when it came 3 to 150 s after its start."""
+    # a flip outside the bounds names nothing: only the clock shows a song
+    for at in (2, 151):
+        held = shown_item(songs, [Flip(IN_TUBEWAY, TUBEWAY + at)], None, TUBEWAY + at + 1, 20)
+        assert held is not None
+        assert not held.icy
+    # two songs named by the title: the latest that started before the flip
+    twice = [
+        *songs,
+        Item(TUBEWAY + 100, TUBEWAY + 400, "Are 'friends' electric?", "TUBEWAY ARMY", None),
+    ]
+    held = shown_item(twice, [Flip(IN_TUBEWAY, TUBEWAY + 120)], None, TUBEWAY + 121, 20)
+    assert held is not None
+    assert held.item == twice[-1]
+
+
+def test_rotation_keeps_the_bar(songs: list[Item]) -> None:
+    """The stream names the song, the station, the song again: the bar does not restart."""
+    flips = [
+        Flip(IN_TUBEWAY, TUBEWAY + 40),
+        Flip("De Tijdloze", TUBEWAY + 60),
+        Flip(IN_TUBEWAY, TUBEWAY + 80),
+    ]
+    held = shown_item(songs, flips[:1], None, TUBEWAY + 41, 20)
+    for until in (61, 81, 90):
+        held = shown_item(songs, flips[: until // 30], held, TUBEWAY + until, 20)
+        assert held is not None
+        assert held.heard == TUBEWAY + 40
+    # the station's name is no song and never shown while the song is held
+    assert held is not None
+    assert held.text is None
+    # an earlier song named late does not step back
+    stale = [*flips, Flip(IN_MADCON, TUBEWAY + 95)]
+    assert shown_item(songs, stale, held, TUBEWAY + 96, 20) == held
+
+
+def test_late_listing_keeps_the_flip_time() -> None:
+    """A flip before the feed lists the song names it later, with the time of the flip."""
+    flip = Flip("Haddaway - What is love", 1796762977 + 40)
+    assert shown_item([], [flip], None, 1796762977 + 55, 20) is None
+    listed = [i for i in timed_items(_feed("beat")) if i.title == "What is love"]
+    held = shown_item(listed, [flip], None, 1796762977 + 60, 20)
+    assert held is not None
+    assert held.heard == flip.time
+
+
+def test_unproven_station_follows_the_clock(songs: list[Item]) -> None:
+    """Without a flip the song that played 20 s ago is shown, without a bar, never earlier."""
+    held = shown_item(songs, [], None, TUBEWAY + 10, 20)
+    assert held is not None
+    assert (held.item, held.heard, held.icy) == (songs[-2], None, False)
+    assert sync.metadata_of(held, TUBEWAY + 10).elapsed_time is None
+    held = shown_item(songs, [], held, TUBEWAY + 21, 20)
+    assert held is not None
+    assert held.item == songs[-1]
+    # the feed then lists less (a feed that is behind): nothing steps back
+    assert shown_item(songs[:-1], [], held, TUBEWAY + 30, 20) is None
+    # between songs nothing is shown: the station or the feed's own item
+    assert shown_item(songs, [], None, TUBEWAY + 315 + 20, 20) is None
+
+
+def test_clock_path_becomes_flip_path(songs: list[Item]) -> None:
+    """The moment a flip names the song, the clock's song is replaced with its bar."""
+    held = shown_item(songs, [], None, TUBEWAY + 30, 20)
+    assert held is not None
+    assert held.icy is False
+    flip = Flip(IN_TUBEWAY, TUBEWAY + 35)
+    held = shown_item(songs, [flip], held, TUBEWAY + 36, 20)
+    assert held is not None
+    assert (held.item, held.heard, held.icy) == (songs[-1], TUBEWAY + 35, True)
+
+
+def test_hls_delay() -> None:
+    """A stream of HLS is as far behind as the server starts behind the edge, plus the edge."""
+
+    def delay(data: dict[str, Any] | None, path: str = "https://x.example/a.mp3") -> float:
+        details: Any = type("Details", (), {"data": data, "path": path})()
+        return sync.delay_of(details)
+
+    assert delay({}) == sync.DEFAULT_DELAY_SECONDS
+    assert delay({"hls_start_seconds": None}) == 23 + sync.HLS_EDGE_SECONDS
+    assert delay({"hls_start_seconds": 30}) == 30 + sync.HLS_EDGE_SECONDS
+    assert delay({}, "https://x.example/live.m3u8?a=b") == 23 + sync.HLS_EDGE_SECONDS
+    # shown at now minus that, still without a bar
+    songs = timed_items(_feed("tijdloze"))
+    held = shown_item(songs, [], None, TUBEWAY + 40, 23 + sync.HLS_EDGE_SECONDS)
+    assert held is not None
+    assert (held.item, held.heard) == (songs[-2], None)
+
+
+def test_text_of_a_title_on_a_proven_station(songs: list[Item]) -> None:
+    """On a station whose titles name songs, a title that names none is shown as it is."""
+    flip = Flip(IN_TUBEWAY, TUBEWAY + 40)
+    held = shown_item(songs, [flip], None, TUBEWAY + 41, 20)
+    other = Flip("Some Artist - Not Listed Yet", TUBEWAY + 330)
+    after = shown_item(songs, [flip, other], held, TUBEWAY + 370, 20, proven=True)
+    assert after is not None
+    assert (after.item, after.text) == (None, "Some Artist - Not Listed Yet")
+    shown = sync.metadata_of(after, TUBEWAY + 370)
+    assert (shown.artist, shown.title, shown.image_url) == ("Some Artist", "Not Listed Yet", None)
+    # an unproven station keeps what the clock shows
+    assert shown_item(songs, [flip, other], held, TUBEWAY + 370, 20) is None
+
+
+def _data(*titles: tuple[float, float, str], now: str | None = None) -> dict[str, Any]:
+    """Return stream data with waiting titles and the title that is applied."""
+    data: dict[str, Any] = {sync.PENDING_TITLES_KEY: list(titles)}
+    if now is not None:
+        data[STREAMDETAILS_INBAND_TITLE_KEY] = now
+    return data
+
+
+def test_observe_flips() -> None:
+    """A flip counts when its title waited in the server's list and was not a timeout."""
+    session = Session()
+    # the first title of a stream is the tune-in, whatever the list said
+    session.observe(_data(now="A - One"), 0, 1000, 500)
+    assert session.flips == [Flip("A - One", 1000, first=True)]
+    # a title waits in the list, then plays
+    session.observe(_data((30, 510, "B - Two")), 2, 1002, 502)
+    session.observe(_data(now="B - Two"), 30, 1030, 530)
+    assert session.flips[-1] == Flip("B - Two", 1030)
+    # a title the list never held: not a flip
+    session.observe(_data(now="C - Three"), 31, 1031, 531)
+    assert len(session.flips) == 2
+    # a title that was applied after the wait for its position: not a flip
+    session.observe(_data((90, 532, "D - Four")), 32, 1032, 532)
+    session.observe(_data(now="D - Four"), 33, 1033, 532 + sync.MAX_TITLE_LEAD_SECONDS - 4)
+    assert len(session.flips) == 2
+    # the same title again is no flip
+    session.observe(_data((40, 600, "D - Four")), 34, 1034, 601)
+    session.observe(_data(now="D - Four"), 40, 1040, 610)
+    assert len(session.flips) == 2
+
+
+def test_add_feed_keeps_the_timeline_and_forgets_old_flips() -> None:
+    """The timeline keeps the last ten songs; a flip that named nothing is forgotten after 180 s."""
+    session = Session()
+    session.flips = [Flip("x", 0), Flip("y", 500)]
+    session.add_feed(_feed("beat"), 600)
+    assert [f.title for f in session.flips] == ["y"]
+    assert len(session.timeline) <= sync.TIMELINE_SIZE
+    assert max(session.timeline) == 1796764282
+    session.add_feed({"results": {}}, 600)
+    assert len(session.timeline) <= sync.TIMELINE_SIZE
+
+
+def test_station_item_of_the_feed() -> None:
+    """A feed whose now is a station item shows it when no song is shown, never a song twice."""
+    shown = helpers.parse_now_playing(_feed("beat"), 1796764300, songs=False)
+    assert shown is not None
+    assert (shown.title, shown.artist) == ("Beat", None)
+    # a feed whose now is a song shows nothing of it when songs are left out
+    assert helpers.parse_now_playing(_feed("tijdloze"), TUBEWAY + 5, songs=False) is None
