@@ -30,6 +30,8 @@ from .helpers import Item, timed_items
 if TYPE_CHECKING:
     from music_assistant_models.streamdetails import StreamDetails, StreamMetadata
 
+from music_assistant_models.enums import StreamType
+
 from music_assistant.controllers.streams import constants
 from music_assistant.controllers.streams.constants import STREAMDETAILS_INBAND_TITLE_KEY
 
@@ -45,8 +47,9 @@ except ImportError:
     HAS_HEARD_TITLES = False
     STREAMDETAILS_PENDING_INBAND_TITLES_KEY = "pending_inband_stream_titles"
     INBAND_TITLE_MAX_LEAD_SECONDS = 60
-# the key the server keeps the HLS start in; older servers have no such stream to ask
-HLS_START_KEY = getattr(constants, "HLS_START_KEY", "hls_start_seconds")
+# the key the server keeps the HLS start in; servers without it have the same key name
+# in their streams once they have heard titles, so the name is the fallback
+HLS_START_KEY = getattr(constants, "STREAMDETAILS_HLS_START_SECONDS_KEY", "hls_start_seconds")
 PENDING_TITLES_KEY = STREAMDETAILS_PENDING_INBAND_TITLES_KEY
 MAX_TITLE_LEAD_SECONDS = INBAND_TITLE_MAX_LEAD_SECONDS
 
@@ -68,6 +71,35 @@ HOLD_EXTRA_SECONDS: Final[int] = 10
 TEXT_SECONDS: Final[int] = 60
 # a title this short is found in too many texts to name a song without its artist
 MIN_TITLE_LENGTH: Final[int] = 4
+# the title of a stream that was heard before the stream was this old is the tune-in
+TUNE_IN_SECONDS: Final[int] = 10
+# a stream whose position drops by more than this has started over (the position jitters)
+RESTART_DROP_SECONDS: Final[int] = 10
+# a song heard from the middle is released this long after the end the feed says
+TUNE_IN_RELEASE_SECONDS: Final[int] = 60
+# words that start an artist's name without telling it
+STOPWORDS: Final[frozenset[str]] = frozenset(
+    [
+        "the",
+        "de",
+        "het",
+        "la",
+        "le",
+        "les",
+        "el",
+        "los",
+        "die",
+        "der",
+        "das",
+        "dj",
+        "mc",
+        "lil",
+        "a",
+        "an",
+    ]
+)
+# an artist word shorter than this names too little
+MIN_ARTIST_WORD: Final[int] = 3
 # the songs of the feed kept per stream
 TIMELINE_SIZE: Final[int] = 10
 
@@ -112,7 +144,38 @@ class Session:
     # what the last callback made from the feed, to see whether it changed
     last_metadata: StreamMetadata | None = None
 
-    def observe(self, data: dict[str, Any], elapsed: float, now: float, mono: float) -> None:
+    @classmethod
+    def start(cls, data: dict[str, Any] | None) -> Session:
+        """
+        Return the session of a stream that starts now.
+
+        The title the server still holds is no flip: it is kept across a new buffer, so it
+        is the song of the stream before.
+
+        :param data: The data of the stream details.
+        """
+        title = (data or {}).get(STREAMDETAILS_INBAND_TITLE_KEY)
+        return cls(last_inband=title if isinstance(title, str) and title else None)
+
+    def restarted(self, elapsed: float) -> bool:
+        """
+        Return whether a position means the stream started over, not that it jittered or paused.
+
+        :param elapsed: The seconds the listener has heard, as the server gives them.
+        """
+        return elapsed + RESTART_DROP_SECONDS < self.last_elapsed or (
+            elapsed < TUNE_IN_SECONDS / 2 and self.last_elapsed >= RESTART_DROP_SECONDS
+        )
+
+    def observe(
+        self,
+        data: dict[str, Any],
+        elapsed: float,
+        now: float,
+        mono: float,
+        *,
+        record: bool = True,
+    ) -> None:
         """
         Record a flip when the server hands over a new title, before anything else runs.
 
@@ -120,16 +183,20 @@ class Session:
         :param elapsed: The seconds the listener has heard, as the server gives them.
         :param now: The time of this callback, in seconds since the epoch.
         :param mono: The monotonic clock, as the server dates the titles it read.
+        :param record: False for a stream that gets no bar (HLS): titles are followed, never
+            taken as flips.
         """
         title = data.get(STREAMDETAILS_INBAND_TITLE_KEY)
         title = title if isinstance(title, str) and title else None
         if title != self.last_inband and title is not None:
-            first = self.last_inband is None
+            # the first title of a stream, also one the server held from before it
+            first = self.last_inband is None or elapsed < TUNE_IN_SECONDS
             # the server removes a title from its list before it calls the provider, so a
             # real flip was in the list of the call before; a title it applied after the
             # wait for a position that never came is no flip of a song
             read = self.snapshot.get(title)
-            if first or (read is not None and mono - read < INBAND_TITLE_MAX_LEAD_SECONDS - 5):
+            heard = read is not None and mono - read < INBAND_TITLE_MAX_LEAD_SECONDS - 5
+            if record and (first or heard):
                 self.flips.append(Flip(title, now, first))
         if title is not None:
             self.last_inband = title
@@ -159,11 +226,18 @@ def _key(text: str) -> str:
     return "".join(c for c in decomposed if c.isalnum() and not unicodedata.combining(c))
 
 
+def _artist_word(artist: str) -> str:
+    """Return the word of an artist that names it: the first of 3 letters that is no stopword."""
+    words = [word for word in map(_key, artist.split()) if word]
+    named = [w for w in words if len(w) >= MIN_ARTIST_WORD and w not in STOPWORDS]
+    return named[0] if named else max(words, key=len, default="")
+
+
 def names_item(item: Item, text: str) -> bool:
     """
     Return whether the title of a stream names a song of the feed.
 
-    The title of the song and the first word of its artist must both be in the text, in any
+    The title of the song and the first telling word of its artist must both be in the text, in any
     order, so ``Artist - Title``, ``Title (Artist)`` and ``Artist & Guest - Title`` all
     name it; a title of under four characters needs the artist, which a song without one
     never has.
@@ -172,8 +246,7 @@ def names_item(item: Item, text: str) -> bool:
     :param text: The title the stream carries.
     """
     haystack, title = _key(text), _key(item.title)
-    words = item.artist.split()
-    artist = _key(words[0]) if words else ""
+    artist = _artist_word(item.artist)
     if not title or title not in haystack:
         return False
     if artist:
@@ -207,7 +280,9 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
     A song named by a flip is shown from the flip until its end plus a margin, and only a
     different song named by a later flip, or the end of the margin, replaces it. Without
     a flip the song that played ``delay`` seconds ago is shown, without a progress bar.
-    Nothing ever steps back to an earlier song than the one shown.
+    Nothing ever steps back to an earlier song than the one shown. When the hold of a song
+    ends, the clock shows the song that plays then, not the station: a deliberate choice, as a
+    station that sends no title for a while still plays the song the feed lists.
 
     :param timeline: The timed songs of the feed.
     :param flips: The titles heard, oldest first.
@@ -226,10 +301,17 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
 
 
 def _steps_back(held: Held | None, item: Item) -> bool:
-    """Return whether showing a song would go back to one shown, or show it twice after its hold."""
-    return bool(
-        held and held.item and (item.start < held.item.start or (held.icy and item == held.item))
-    )
+    """
+    Return whether showing a song would go back, or show a song twice after its hold.
+
+    A song of the clock only gives way to one that ended before it started: a jingle that
+    plays inside a song is not an earlier song.
+    """
+    if not (held and held.item):
+        return False
+    if not held.icy:
+        return item.stop <= held.item.start
+    return item.start < held.item.start or item == held.item
 
 
 def _flip_held(songs: list[Item], flips: Sequence[Flip], held: Held | None) -> Held | None:
@@ -238,7 +320,11 @@ def _flip_held(songs: list[Item], flips: Sequence[Flip], held: Held | None) -> H
         item = _match(songs, flip)
         if item is None or _steps_back(held, item):
             continue
-        until = flip.time + item.duration + HOLD_EXTRA_SECONDS
+        until = flip.time + item.duration
+        if flip.first:
+            # heard from the middle, the song ends sooner than a whole song after the flip
+            until = min(until, item.stop + TUNE_IN_RELEASE_SECONDS)
+        until += HOLD_EXTRA_SECONDS
         # the first title of a stream is not the start of its song: no progress bar
         heard = None if flip.first else flip.time
         held = Held(item, heard, until, icy=True, flip_time=flip.time)
@@ -259,12 +345,14 @@ def _text_held(
 def _clock_held(songs: list[Item], held: Held | None, behind: float) -> Held | None:
     """Return the song that played at a time, without a bar; the one shown while it still plays."""
     covering = [item for item in songs if item.start <= behind < item.stop]
+    if held and not held.icy and held.item in covering:
+        return held
     if not covering:
         return None
     item = max(covering, key=lambda item: item.start)
     if _steps_back(held, item):
-        return None
-    return held if held and held.item == item else Held(item, None, item.stop)
+        return None if held and held.icy else held
+    return Held(item, None, item.stop)
 
 
 def metadata_of(held: Held, now: float) -> StreamMetadata | None:
@@ -288,13 +376,26 @@ def enabled() -> bool:
     return HAS_HEARD_TITLES and helpers.HAS_SONG_TIMES
 
 
+def is_hls(streamdetails: StreamDetails) -> bool:
+    """
+    Return whether a stream is HLS, which has no bar: the station sends no titles to wait for.
+
+    :param streamdetails: The stream details of the playing station.
+    """
+    return (
+        HLS_START_KEY in (streamdetails.data or {})
+        or streamdetails.stream_type == StreamType.HLS
+        or ".m3u8" in str(streamdetails.path).lower()
+    )
+
+
 def delay_of(streamdetails: StreamDetails) -> float:
     """
     Return how far a stream is behind the feed when no flip tells.
 
     :param streamdetails: The stream details of the playing station.
     """
-    data = streamdetails.data or {}
-    if HLS_START_KEY in data or ".m3u8" in str(streamdetails.path).lower():
-        return (data.get(HLS_START_KEY) or HLS_START_SECONDS) + HLS_EDGE_SECONDS
-    return DEFAULT_DELAY_SECONDS
+    if not is_hls(streamdetails):
+        return DEFAULT_DELAY_SECONDS
+    start = (streamdetails.data or {}).get(HLS_START_KEY)
+    return (HLS_START_SECONDS if start is None else start) + HLS_EDGE_SECONDS

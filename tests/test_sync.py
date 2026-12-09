@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from music_assistant_models.enums import StreamType
 
 from music_assistant.controllers.streams.constants import STREAMDETAILS_INBAND_TITLE_KEY
 from radioplayer import helpers, sync
@@ -154,8 +155,9 @@ def test_rotation_keeps_the_bar(songs: list[Item]) -> None:
         Flip(IN_TUBEWAY, TUBEWAY + 80),
     ]
     held = shown_item(songs, flips[:1], None, TUBEWAY + 41, 20)
-    for until in (61, 81, 90):
-        held = shown_item(songs, flips[: until // 30], held, TUBEWAY + until, 20)
+    # (the time of the call, the flips heard by then): the song, the station, the song again
+    for at, heard in ((61, 2), (81, 3), (90, 3)):
+        held = shown_item(songs, flips[:heard], held, TUBEWAY + at, 20)
         assert held is not None
         assert held.heard == TUBEWAY + 40
     # the station's name is no song and never shown while the song is held
@@ -187,6 +189,8 @@ def test_unproven_station_follows_the_clock(songs: list[Item]) -> None:
     assert held.item == songs[-1]
     # the feed then lists less (a feed that is behind): nothing steps back
     assert shown_item(songs[:-1], [], held, TUBEWAY + 30, 20) is None
+    # a clock that runs back (a jitter of the delay) keeps the song shown
+    assert shown_item(songs, [], held, TUBEWAY + 10, 20) == held
     # between songs nothing is shown: the station or the feed's own item
     assert shown_item(songs, [], None, TUBEWAY + 315 + 20, 20) is None
 
@@ -206,13 +210,16 @@ def test_hls_delay() -> None:
     """A stream of HLS is as far behind as the server starts behind the edge, plus the edge."""
 
     def delay(data: dict[str, Any] | None, path: str = "https://x.example/a.mp3") -> float:
-        details: Any = type("Details", (), {"data": data, "path": path})()
+        kind = StreamType.HLS if path.endswith("#hls") else StreamType.HTTP
+        details: Any = type("Details", (), {"data": data, "path": path, "stream_type": kind})()
         return sync.delay_of(details)
 
     assert delay({}) == sync.DEFAULT_DELAY_SECONDS
     assert delay({"hls_start_seconds": None}) == 23 + sync.HLS_EDGE_SECONDS
     assert delay({"hls_start_seconds": 30}) == 30 + sync.HLS_EDGE_SECONDS
+    assert delay({"hls_start_seconds": 0}) == sync.HLS_EDGE_SECONDS
     assert delay({}, "https://x.example/live.m3u8?a=b") == 23 + sync.HLS_EDGE_SECONDS
+    assert delay({}, "https://x.example/live#hls") == 23 + sync.HLS_EDGE_SECONDS
     # shown at now minus that, still without a bar
     songs = timed_items(_feed("tijdloze"))
     held = shown_item(songs, [], None, TUBEWAY + 40, 23 + sync.HLS_EDGE_SECONDS)
@@ -284,3 +291,92 @@ def test_station_item_of_the_feed() -> None:
     assert (shown.title, shown.artist) == ("Beat", None)
     # a feed whose now is a song shows nothing of it when songs are left out
     assert helpers.parse_now_playing(_feed("tijdloze"), TUBEWAY + 5, songs=False) is None
+
+
+def test_names_item_artist_word() -> None:
+    """The word of the artist that must be in the text is a telling one, not a stopword."""
+    beat = _item("Xmas Sounders", "THE BEAT XMAS")
+    assert names_item(beat, "Beat - Xmas Sounders")
+    assert not names_item(beat, "The Pogues - Xmas Sounders")
+    weeknd = _item("Blinding Lights", "The Weeknd")
+    assert names_item(weeknd, "Weeknd - Blinding Lights")
+    assert not names_item(weeknd, "The Pogues - Blinding Lights")
+    # an artist of short words only needs the longest
+    assert names_item(_item("Sunshine", "DJ MC"), "Dj mc - Sunshine")
+    assert not names_item(_item("Sunshine", "DJ MC"), "Other - Sunshine")
+
+
+def test_tune_in_is_released_near_the_end() -> None:
+    """A song heard from its middle is held to the feed's end plus a minute, not a whole song."""
+    song = Item(1000, 1360, "Long Song", "ART", None)
+    flip = Flip("ART - Long Song", 1120, first=True)
+    held = shown_item([song], [flip], None, 1121, 20)
+    assert held is not None
+    assert held.until == 1360 + sync.TUNE_IN_RELEASE_SECONDS + sync.HOLD_EXTRA_SECONDS
+    # the next title names nothing: the song is released then, not at flip + duration
+    assert shown_item([song], [flip], held, 1431, 20) is None
+    # a real flip keeps the whole song
+    real = shown_item([song], [Flip("ART - Long Song", 1010)], None, 1011, 20)
+    assert real is not None
+    assert real.until == 1010 + 360 + sync.HOLD_EXTRA_SECONDS
+
+
+def test_tune_in_on_an_old_song() -> None:
+    """A first title that names a song that started over 150 s ago names nothing."""
+    song = Item(1000, 1400, "Long Song", "ART", None)
+    flip = Flip("ART - Long Song", 1200, first=True)
+    held = shown_item([song], [flip], None, 1201, 20)
+    assert held is not None
+    assert not held.icy
+
+
+def test_jingle_inside_a_song() -> None:
+    """A jingle the feed lists inside a song does not replace the song, or end it."""
+    song = Item(1000, 1200, "Song", "ARTIST", None)
+    jingle = Item(1100, 1115, "Beat XMAS Sounders", "THE BEAT XMAS", None)
+    held = shown_item([song], [], None, 1090 + 20, 20)
+    assert held is not None
+    for behind in (1105, 1120, 1150):
+        again = shown_item([song, jingle], [], held, behind + 20, 20)
+        assert again == held
+    # the jingle of the recorded answer overlaps the start of the next song the same way
+    beat = timed_items(_feed("beat"))
+    first = shown_item(beat, [], None, 1796762780 + 20, 20)
+    assert first is not None
+    assert first.item is not None
+    assert first.item.title == "Bass Persuades"
+
+
+def test_restarted_ignores_jitter() -> None:
+    """The position jitters by a second and drops on a pause; only a start over resets."""
+    session = Session(last_elapsed=100)
+    assert not session.restarted(99)
+    assert not session.restarted(92)
+    assert session.restarted(60)
+    assert Session(last_elapsed=12).restarted(1)
+    assert not Session(last_elapsed=4).restarted(1)
+
+
+def test_replay_keeps_the_old_title_out_of_the_flips() -> None:
+    """The server keeps the title across a new buffer: it is no flip, and the next is a tune-in."""
+    data = {STREAMDETAILS_INBAND_TITLE_KEY: "OLD - Song of before"}
+    session = Session.start(data)
+    session.observe(data, 0, 1000, 500)
+    assert session.flips == []
+    # the first title of the new buffer arrives in the first seconds: no bar
+    new = _data(now="NOORDKAAP - Beggin")
+    session.observe(new, 5, 1005, 505)
+    assert session.flips == [Flip("NOORDKAAP - Beggin", 1005, first=True)]
+    # after that a title needs the list
+    session.observe(_data(now="X - Y"), 40, 1040, 540)
+    assert len(session.flips) == 1
+
+
+def test_hls_records_no_flips() -> None:
+    """A stream that gets no bar never takes a title for a flip."""
+    session = Session()
+    session.observe(_data(now="A - One"), 0, 1000, 500, record=False)
+    session.observe(_data((30, 510, "B - Two")), 2, 1002, 502, record=False)
+    session.observe(_data(now="B - Two"), 30, 1030, 530, record=False)
+    assert session.flips == []
+    assert session.last_inband == "B - Two"

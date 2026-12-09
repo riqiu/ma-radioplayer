@@ -76,7 +76,7 @@ from .helpers import (
     station_prefix,
     timed_item,
 )
-from .sync import Session, delay_of, enabled, metadata_of, shown_item
+from .sync import Session, delay_of, enabled, is_hls, metadata_of, shown_item
 
 if TYPE_CHECKING:
     from music_assistant_models.config_entries import ProviderConfig
@@ -480,8 +480,8 @@ class RadioplayerProvider(MusicProvider):
         session = self._sessions.get(key)
         if session is None:
             weakref.finalize(streamdetails, self._sessions.pop, key, None)
-        if session is None or elapsed_time < session.last_elapsed:
-            session = self._sessions[key] = Session()
+        if session is None or session.restarted(elapsed_time):
+            session = self._sessions[key] = Session.start(streamdetails.data)
         return session
 
     async def _update_stream_metadata(
@@ -496,7 +496,13 @@ class RadioplayerProvider(MusicProvider):
         session = self._session(streamdetails, elapsed_time)
         heard = enabled()
         if heard:
-            session.observe(streamdetails.data or {}, elapsed_time, now, time.monotonic())
+            session.observe(
+                streamdetails.data or {},
+                elapsed_time,
+                now,
+                time.monotonic(),
+                record=not is_hls(streamdetails),
+            )
             # a call that comes while the last still looks for a cover adds nothing
             if session.busy:
                 return
