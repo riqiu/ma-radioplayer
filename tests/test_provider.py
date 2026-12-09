@@ -1,10 +1,11 @@
 """Tests of the provider, loaded by a real server."""
 
 import sys
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from aiohttp import web
@@ -23,6 +24,7 @@ from music_assistant.controllers.streams.constants import (
 )
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.music_provider import MusicProvider
+from radioplayer import STREAM_METADATA_UPDATE_INTERVAL, SYNC_METADATA_UPDATE_INTERVAL
 from tests import DOMAIN, live
 
 STATIONS = [
@@ -532,10 +534,15 @@ async def _times_setup(
     monkeypatch: pytest.MonkeyPatch,
     *,
     old_models: bool = False,
+    heard_titles: bool = False,
 ) -> Any:
     """Return stream details, their callback and the lookups, with a feed that answers in turn."""
     provider = await _provider(mass)
     metadata_class: Any = StreamMetadata
+    # the server loads the provider under its own module name
+    loaded_sync = sys.modules[f"{type(provider).__module__}.sync"]
+    # the server of the tests may lack the titles of a heard song: a stand-in says it has them
+    monkeypatch.setattr(loaded_sync, "HAS_HEARD_TITLES", heard_titles)
     if old_models:
 
         @dataclass
@@ -550,7 +557,6 @@ async def _times_setup(
             uri: str | None = None
 
         metadata_class = OldStreamMetadata
-        # the server loads the provider under its own module name
         loaded = sys.modules[f"{type(provider).__module__}.helpers"]
         monkeypatch.setattr(loaded, "StreamMetadata", OldStreamMetadata)
         monkeypatch.setattr(loaded, "HAS_SONG_TIMES", loaded.has_song_times(OldStreamMetadata))
@@ -665,3 +671,114 @@ async def test_old_models_provider(mass: MusicAssistant, monkeypatch: pytest.Mon
     await callback(details, 10)
     assert lookups == ["Arme Joe"]
     assert details.data == before
+
+
+async def test_cover_search_does_not_repeat(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cover search corrects the title; the next ticks still see the same song."""
+    monkeypatch.setattr("radioplayer.time.time", lambda: 1010.0)
+    details, callback, lookups = await _times_setup(
+        mass, [_feed(1000, cover=None)] * 3, monkeypatch
+    )
+    for elapsed in (0, 5, 10):
+        await callback(details, elapsed)
+    assert lookups == ["Arme Joe"]
+    assert details.stream_metadata is not None
+    assert details.stream_metadata.title == "Arme Joe (fixed)"
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"old_models": True, "heard_titles": True}, {"heard_titles": False}]
+)
+async def test_heard_song_needs_server_and_models(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, bool]
+) -> None:
+    """Without the heard titles, or with old models, the provider is the one before."""
+    details, callback, _ = await _times_setup(mass, [_feed(1000)], monkeypatch, **kwargs)
+    assert details.stream_metadata_update_interval == STREAM_METADATA_UPDATE_INTERVAL
+    before = dict(details.data)
+    monkeypatch.setattr("radioplayer.time.time", lambda: 1010.0)
+    await callback(details, 0)
+    # no state in the data, and the song of the feed at once
+    assert details.data == before
+    assert details.stream_metadata is not None
+    assert details.stream_metadata.title == "Arme Joe"
+
+
+async def test_heard_song_interval(mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server with the heard titles asks the provider more often."""
+    details, _callback, _ = await _times_setup(mass, [], monkeypatch, heard_titles=True)
+    assert details.stream_metadata_update_interval == SYNC_METADATA_UPDATE_INTERVAL
+
+
+def _bar_start(shown: StreamMetadata) -> float:
+    """Return when the progress bar of what is shown started."""
+    assert shown.elapsed_time is not None
+    assert shown.elapsed_time_last_updated is not None
+    return shown.elapsed_time_last_updated - shown.elapsed_time
+
+
+def _song(start: int, title: str, artist: str, stop: int) -> dict[str, Any]:
+    return {
+        "name": title,
+        "artistName": artist,
+        "song": True,
+        "imageUrl": COVER,
+        "startTime": str(start),
+        "stopTime": str(stop),
+    }
+
+
+async def test_heard_song_follows_the_stream(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The song shown changes when the listener hears the title, not when the feed lists it."""
+    clock = [1010.0]
+    monkeypatch.setattr("radioplayer.time.time", lambda: clock[0])
+    one = _song(800, "Old Song", "OLD", 1000)
+    two = _song(1000, "Arme Joe", "NOORDKAAP", 1200)
+    three = _song(1200, "Next Song", "NEXT", 1400)
+    before: dict[str, Any] = {"results": {"previous": [one], "now": two}, "pollNext": 6000}
+    after: dict[str, Any] = {"results": {"previous": [one, two], "now": three}, "pollNext": 6000}
+    feeds: list[dict[str, Any] | None] = [before, before, after, after, after, None, after]
+    details, callback, _ = await _times_setup(mass, feeds, monkeypatch, heard_titles=True)
+    assert details.data is not None
+    data = details.data
+
+    async def tick(at: float, elapsed: int) -> StreamMetadata | None:
+        clock[0] = at
+        await callback(details, elapsed)
+        return cast("StreamMetadata | None", details.stream_metadata)
+
+    # tuning in: the feed is 10 s into the song, the stream 20 s behind it: the one before
+    shown = await tick(1010.0, 0)
+    assert shown is not None
+    assert (shown.title, shown.elapsed_time) == ("Old Song", None)
+    # the stream's first title is the song that plays: no bar yet
+    data[STREAMDETAILS_INBAND_TITLE_KEY] = "NOORDKAAP - Arme Joe"
+    shown = await tick(1015.0, 5)
+    assert shown is not None
+    assert (shown.title, shown.elapsed_time) == ("Arme Joe", None)
+    # the feed lists the next song; the stream still plays this one
+    data["pending_inband_stream_titles"] = [(240, time.monotonic(), "NEXT - Next Song")]
+    shown = await tick(1210.0, 200)
+    assert shown is not None
+    assert shown.title == "Arme Joe"
+    # the listener hears it: the song changes, with a bar from now
+    del data["pending_inband_stream_titles"][:]
+    data[STREAMDETAILS_INBAND_TITLE_KEY] = "NEXT - Next Song"
+    shown = await tick(1230.0, 220)
+    assert shown is not None
+    assert (shown.title, shown.duration, shown.elapsed_time) == ("Next Song", 200, 1)
+    shown = await tick(1240.0, 230)
+    assert shown is not None
+    # the bar is not rewritten while it runs: it still counts from the moment it was heard
+    assert (shown.title, _bar_start(shown)) == ("Next Song", 1230)
+    # the feed fails: the stream's own title; when it returns the song is the same
+    shown = await tick(1242.0, 232)
+    assert shown is not None
+    assert (shown.title, shown.artist) == ("Next Song", "NEXT")
+    shown = await tick(1244.0, 234)
+    assert shown is not None
+    assert (shown.title, _bar_start(shown)) == ("Next Song", 1230)

@@ -2,14 +2,17 @@
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from music_assistant.controllers.streams.constants import STREAMDETAILS_INBAND_TITLE_KEY
 from radioplayer import helpers, sync
 from radioplayer.helpers import Item, timed_items
-from radioplayer.sync import Flip, Session, names_item, shown_item
+from radioplayer.sync import Flip, Held, Session, names_item, shown_item
+
+if TYPE_CHECKING:
+    from music_assistant_models.streamdetails import StreamMetadata
 
 FEEDS = Path(__file__).parent / "feeds"
 # De Tijdloze: Madcon from 1796764217 to 1796764431, Tubeway Army up to 1796764746
@@ -30,6 +33,13 @@ def _feed(name: str) -> dict[str, Any]:
 def songs() -> list[Item]:
     """Return the timed songs of the Tijdloze answer."""
     return timed_items(_feed("tijdloze"))
+
+
+def _meta(held: Held, now: float) -> StreamMetadata:
+    """Return the metadata of what is shown."""
+    shown = sync.metadata_of(held, now)
+    assert shown is not None
+    return shown
 
 
 def _item(title: str, artist: str = "ARTIST", start: float = 0, stop: float = 200) -> Item:
@@ -91,7 +101,7 @@ def test_flip_shows_the_heard_song(songs: list[Item]) -> None:
     assert held is not None
     assert held.item == songs[-1]
     assert (held.heard, held.icy) == (TUBEWAY + 40, True)
-    shown = sync.metadata_of(held, TUBEWAY + 45)
+    shown = _meta(held, TUBEWAY + 45)
     assert shown.artist == "TUBEWAY ARMY"
     assert (shown.duration, shown.elapsed_time) == (315, 5)
     assert shown.elapsed_time_last_updated == TUBEWAY + 45
@@ -111,7 +121,7 @@ def test_tune_in_has_no_bar(songs: list[Item]) -> None:
     held = shown_item(songs, [first], None, MADCON + 101, 20)
     assert held is not None
     assert (held.item, held.heard) == (songs[-2], None)
-    shown = sync.metadata_of(held, MADCON + 101)
+    shown = _meta(held, MADCON + 101)
     assert (shown.title, shown.duration, shown.elapsed_time) == ("Beggin", None, None)
     # the next song's flip is a boundary: a bar from it
     held = shown_item(songs, [first, Flip(IN_TUBEWAY, TUBEWAY + 8)], held, TUBEWAY + 9, 20)
@@ -171,7 +181,7 @@ def test_unproven_station_follows_the_clock(songs: list[Item]) -> None:
     held = shown_item(songs, [], None, TUBEWAY + 10, 20)
     assert held is not None
     assert (held.item, held.heard, held.icy) == (songs[-2], None, False)
-    assert sync.metadata_of(held, TUBEWAY + 10).elapsed_time is None
+    assert _meta(held, TUBEWAY + 10).elapsed_time is None
     held = shown_item(songs, [], held, TUBEWAY + 21, 20)
     assert held is not None
     assert held.item == songs[-1]
@@ -218,7 +228,7 @@ def test_text_of_a_title_on_a_proven_station(songs: list[Item]) -> None:
     after = shown_item(songs, [flip, other], held, TUBEWAY + 370, 20, proven=True)
     assert after is not None
     assert (after.item, after.text) == (None, "Some Artist - Not Listed Yet")
-    shown = sync.metadata_of(after, TUBEWAY + 370)
+    shown = _meta(after, TUBEWAY + 370)
     assert (shown.artist, shown.title, shown.image_url) == ("Some Artist", "Not Listed Yet", None)
     # an unproven station keeps what the clock shows
     assert shown_item(songs, [flip, other], held, TUBEWAY + 370, 20) is None
