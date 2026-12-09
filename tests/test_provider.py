@@ -887,7 +887,7 @@ async def test_flip_during_a_cover_search(
     await callback(details, 40)
     provider: Any = callback.__self__
     session = provider._sessions[id(details)]  # noqa: SLF001
-    assert [(f.title, f.time) for f in session.flips] == [("NOORDKAAP - Arme Joe", 1040.0)]
+    assert [(f.title, f.time) for f in session.flips][-1] == ("NOORDKAAP - Arme Joe", 1040.0)
     release.set()
     await first
     clock[0] = 1050.0
@@ -895,3 +895,23 @@ async def test_flip_during_a_cover_search(
     shown = details.stream_metadata
     assert shown is not None
     assert (shown.title, shown.elapsed_time) == ("Arme Joe", 10)
+
+
+async def test_title_set_at_the_first_call_is_the_tune_in(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new stream whose opening title is applied already proves the station, without a bar."""
+    monkeypatch.setattr("radioplayer.time.time", lambda: 1030.0)
+    feed: dict[str, Any] = {"results": {"now": _feed_song()}, "pollNext": 6000}
+    details, callback, _ = await _times_setup(mass, [feed], monkeypatch, heard_titles=True)
+    details.data[STREAMDETAILS_INBAND_TITLE_KEY] = "NOORDKAAP - Arme Joe"
+    await callback(details, 30)
+    provider: Any = callback.__self__
+    session = provider._sessions[id(details)]  # noqa: SLF001
+    assert [f.first for f in session.flips] == [True]
+    assert session.proven
+    assert details.stream_metadata is not None
+    assert (details.stream_metadata.title, details.stream_metadata.elapsed_time) == (
+        "Arme Joe",
+        None,
+    )

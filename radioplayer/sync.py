@@ -137,6 +137,8 @@ class Session:
     held: Held | None = None
     proven: bool = False
     busy: bool = False
+    # whether a title was taken as a flip yet
+    opened: bool = False
     last_inband: str | None = None
     last_elapsed: float = 0.0
     # titles waiting in the server, with the time they were read (monotonic)
@@ -190,7 +192,7 @@ class Session:
         title = title if isinstance(title, str) and title else None
         if title != self.last_inband and title is not None:
             # the first title of a stream, also one the server held from before it
-            first = self.last_inband is None or elapsed < TUNE_IN_SECONDS
+            first = self.last_inband is None or elapsed < TUNE_IN_SECONDS or not self.opened
             # the server removes a title from its list before it calls the provider, so a
             # real flip was in the list of the call before; a title it applied after the
             # wait for a position that never came is no flip of a song
@@ -198,6 +200,7 @@ class Session:
             heard = read is not None and mono - read < INBAND_TITLE_MAX_LEAD_SECONDS - 5
             if record and (first or heard):
                 self.flips.append(Flip(title, now, first))
+                self.opened = True
         if title is not None:
             self.last_inband = title
         self.snapshot = {
@@ -318,7 +321,8 @@ def _flip_held(songs: list[Item], flips: Sequence[Flip], held: Held | None) -> H
     """Return the song shown after the flips: the latest song they name, or what was shown."""
     for flip in flips:
         item = _match(songs, flip)
-        if item is None or _steps_back(held, item):
+        # a heard song overrides the clock, which is a guess, but never goes back on another heard
+        if item is None or (held and held.icy and _steps_back(held, item)):
             continue
         until = flip.time + item.duration
         if flip.first:
@@ -345,11 +349,13 @@ def _text_held(
 def _clock_held(songs: list[Item], held: Held | None, behind: float) -> Held | None:
     """Return the song that played at a time, without a bar; the one shown while it still plays."""
     covering = [item for item in songs if item.start <= behind < item.stop]
-    if held and not held.icy and held.item in covering:
-        return held
     if not covering:
         return None
     item = max(covering, key=lambda item: item.start)
+    # a song that plays inside the one shown (a jingle) does not replace it; one that
+    # starts before the shown song ends and runs on does
+    if held and not held.icy and held.item in covering and item.stop <= held.item.stop:
+        return held
     if _steps_back(held, item):
         return None if held and held.icy else held
     return Held(item, None, item.stop)

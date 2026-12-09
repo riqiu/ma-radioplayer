@@ -380,3 +380,41 @@ def test_hls_records_no_flips() -> None:
     session.observe(_data(now="B - Two"), 30, 1030, 530, record=False)
     assert session.flips == []
     assert session.last_inband == "B - Two"
+
+
+def test_overlapping_songs_switch_on_time() -> None:
+    """A song that starts before the shown one ends, and runs on, is shown from its start."""
+    beat = timed_items(_feed("beat"))
+    run = next(i for i in beat if i.title == "We run the night")
+    housewife = next(i for i in beat if i.title == "Housewife")
+    assert housewife.start < run.stop
+    held = shown_item(beat, [], None, run.start + 100 + 20, 20)
+    assert held is not None
+    assert held.item == run
+    at = housewife.start + 1
+    switched = shown_item(beat, [], held, at + 20, 20)
+    assert switched is not None
+    assert switched.item == housewife
+
+
+def test_heard_song_overrides_the_clock() -> None:
+    """The clock is a guess: a flip naming the song before the one it shows wins."""
+    first = Item(1000, 1100, "First", "ART", None)
+    second = Item(1100, 1300, "Second", "ART", None)
+    held = shown_item([first, second], [], None, 1130, 20)
+    assert held is not None
+    assert held.item == second
+    flip = Flip("ART - First", 1130, first=True)
+    heard = shown_item([first, second], [flip], held, 1131, 20)
+    assert heard is not None
+    assert (heard.item, heard.icy) == (first, True)
+
+
+def test_first_accepted_title_is_the_tune_in() -> None:
+    """The first title taken as a flip has no bar, also when it comes late."""
+    session = Session.start({STREAMDETAILS_INBAND_TITLE_KEY: "OLD - Before"})
+    session.observe(_data((60, 500, "NEW - One")), 20, 1020, 520)
+    session.observe(_data(now="NEW - One"), 60, 1060, 560)
+    session.observe(_data((100, 561, "NEW - Two")), 61, 1061, 561)
+    session.observe(_data(now="NEW - Two"), 100, 1100, 600)
+    assert [f.first for f in session.flips] == [True, False]

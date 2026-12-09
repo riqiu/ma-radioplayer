@@ -480,7 +480,9 @@ class RadioplayerProvider(MusicProvider):
         session = self._sessions.get(key)
         if session is None:
             weakref.finalize(streamdetails, self._sessions.pop, key, None)
-        if session is None or session.restarted(elapsed_time):
+        if session is None:
+            session = self._sessions[key] = Session()
+        elif session.restarted(elapsed_time):
             session = self._sessions[key] = Session.start(streamdetails.data)
         return session
 
