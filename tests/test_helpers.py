@@ -1,14 +1,18 @@
 """Tests of the parsing of the settings and of the feed, with answers shaped like the real ones."""
 
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from music_assistant_models.streamdetails import StreamMetadata
 
+from radioplayer import helpers
 from radioplayer.helpers import (
     DEFAULT_POLL_SECONDS,
     MAX_POLL_SECONDS,
     MIN_POLL_SECONDS,
     STALE_AFTER_SECONDS,
+    copy_song_times,
     default_countries,
     parse_history,
     parse_item_id,
@@ -21,6 +25,7 @@ from radioplayer.helpers import (
     parse_stations,
     poll_seconds,
     service_languages,
+    song_times_changed,
     split_stream_title,
     station_prefix,
 )
@@ -373,3 +378,113 @@ def test_service() -> None:
 def test_default_countries(timezone: str, locale: str, countries: list[str]) -> None:
     """The default country is the one of the server, when Radioplayer runs there."""
     assert default_countries(timezone, locale) == countries
+
+
+def test_song_times() -> None:
+    """A song with a start and a stop time carries its length and how far it is."""
+    metadata = parse_now_playing(_events(_song()), START + 10.4)
+    assert metadata is not None
+    assert metadata.duration == STOP - START
+    assert metadata.elapsed_time == 10
+    # whole seconds, the rest sits in the time of the update
+    assert metadata.elapsed_time_last_updated == pytest.approx(START + 10)
+
+
+def test_song_times_clamped() -> None:
+    """Before the start the song is at 0, and in the grace after the stop at its end."""
+    early = parse_now_playing(_events(_song()), START - 5)
+    late = parse_now_playing(_events(_song()), STOP + 10)
+    assert early is not None
+    assert late is not None
+    # never 0: servers 2.7 and 2.8 take that for no time
+    assert early.elapsed_time == 1
+    assert early.elapsed_time_last_updated == START - 5 + 1
+    assert late.elapsed_time == late.duration == STOP - START
+
+
+def test_song_held_after_stop() -> None:
+    """The song stays, with its times, until the grace after its stop is over."""
+    held = parse_now_playing(_events(_song()), STOP + STALE_AFTER_SECONDS)
+    assert held is not None
+    assert (held.title, held.elapsed_time) == ("Arme Joe", STOP - START)
+    assert parse_now_playing(_events(_song()), STOP + STALE_AFTER_SECONDS + 1) is None
+
+
+@pytest.mark.parametrize(
+    "times",
+    [
+        {"startTime": ""},
+        {"stopTime": ""},
+        {"stopTime": str(START)},
+        {"stopTime": str(START - 1)},
+        {"startTime": "nan"},
+        {"stopTime": "inf"},
+    ],
+)
+def test_song_without_usable_times(times: dict[str, str]) -> None:
+    """A feed without times, or with a stop before the start, shows no progress."""
+    metadata = parse_now_playing(_events({**_song(), **times}), START + 10)
+    assert metadata is not None
+    assert metadata.title == "Arme Joe"
+    assert (metadata.duration, metadata.elapsed_time, metadata.elapsed_time_last_updated) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_old_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Models of Music Assistant 2.6 (only a duration) get exactly what version 0.5.2 sent."""
+
+    @dataclass
+    class OldStreamMetadata:
+        """StreamMetadata of music_assistant_models 1.1.47."""
+
+        title: str
+        artist: str | None = None
+        album: str | None = None
+        image_url: str | None = None
+        duration: int | None = None
+        uri: str | None = None
+
+    monkeypatch.setattr(helpers, "StreamMetadata", OldStreamMetadata)
+    monkeypatch.setattr(helpers, "HAS_SONG_TIMES", helpers.has_song_times(OldStreamMetadata))
+    song = parse_now_playing(_events({**_song(), "serviceDescription": "Slogan"}), START + 10)
+    between = parse_now_playing(_events(BETWEEN_SONGS), START)
+    assert song is not None
+    assert between is not None
+    assert vars(song) == vars(
+        OldStreamMetadata(title="Arme Joe", artist="NOORDKAAP", image_url=COVER)
+    )
+    assert vars(between) == vars(OldStreamMetadata(title="Willy", image_url=LOGO))
+    shown = OldStreamMetadata(title="x")
+    copy_song_times(song, shown)  # type: ignore[arg-type]
+    assert shown == OldStreamMetadata(title="x")
+
+
+def _timed(now: float, start: float = START) -> StreamMetadata:
+    """Return the song as parsed at a time, with the start given."""
+    metadata = parse_now_playing(
+        _events({**_song(), "startTime": str(start), "stopTime": str(start + STOP - START)}), now
+    )
+    assert metadata is not None
+    return metadata
+
+
+def test_song_times_changed() -> None:
+    """Times are rewritten for a song played again and for a first set, never for a held song."""
+    shown = _timed(START + 10)
+    # the same song a tick later, and held after its end: nothing to rewrite
+    assert not song_times_changed(shown, _timed(START + 15))
+    assert not song_times_changed(_timed(STOP), _timed(STOP + 5))
+    # the song again with a new start, while the old one is held
+    assert song_times_changed(_timed(STOP), _timed(STOP + 8, STOP + 5))
+    # shown without times, new with
+    assert song_times_changed(StreamMetadata(title="Arme Joe"), shown)
+    # new without times
+    assert not song_times_changed(shown, StreamMetadata(title="Arme Joe"))
+
+
+def test_song_times_ahead_of_the_start() -> None:
+    """A feed ahead of the start of the song does not rewrite the times on every update."""
+    assert not song_times_changed(_timed(START - 10), _timed(START - 5))
