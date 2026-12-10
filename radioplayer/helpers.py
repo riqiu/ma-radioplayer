@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import unicodedata
 import zlib
@@ -634,9 +635,11 @@ def _text(value: Any) -> str:
 def _epoch(value: Any) -> float | None:
     """Return a feed time (epoch seconds, as text) as a number, or None when it is none."""
     try:
-        return float(value) if value not in (None, "") else None
+        number = float(value) if value not in (None, "") else None
     except TypeError, ValueError:
         return None
+    # "nan" and "inf" parse but break every sum with them
+    return number if number is not None and math.isfinite(number) else None
 
 
 def default_countries(timezone: str, locale: str) -> list[str]:

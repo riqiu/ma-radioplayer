@@ -531,8 +531,13 @@ class RadioplayerProvider(MusicProvider):
 
         The last one is compared, not the one shown: the cover search corrects its title.
         """
+        # a call from before the stream started over shows nothing
+        if self._sessions.get(id(streamdetails)) is not session:
+            return
         current = streamdetails.stream_metadata
-        if current is not None and _same_item(session.last_metadata, metadata):
+        # nothing made yet and nothing now: clear what a play before this one left
+        made = session.last_metadata is not None or metadata is not None
+        if current is not None and made and _same_item(session.last_metadata, metadata):
             # keep a cover the server found, unless the feed has one by now
             if current and metadata and metadata.image_url:
                 current.image_url = metadata.image_url

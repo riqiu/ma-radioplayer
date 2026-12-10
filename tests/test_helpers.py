@@ -412,7 +412,14 @@ def test_song_held_after_stop() -> None:
 
 @pytest.mark.parametrize(
     "times",
-    [{"startTime": ""}, {"stopTime": ""}, {"stopTime": str(START)}, {"stopTime": str(START - 1)}],
+    [
+        {"startTime": ""},
+        {"stopTime": ""},
+        {"stopTime": str(START)},
+        {"stopTime": str(START - 1)},
+        {"startTime": "nan"},
+        {"stopTime": "inf"},
+    ],
 )
 def test_song_without_usable_times(times: dict[str, str]) -> None:
     """A feed without times, or with a stop before the start, shows no progress."""

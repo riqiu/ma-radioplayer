@@ -798,6 +798,47 @@ async def test_heard_song_follows_the_stream(
     assert provider._sessions[id(details)] is not session  # noqa: SLF001
 
 
+async def test_start_over_while_the_feed_is_down(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Started over with the feed down and no stream title yet: the song of the play before goes."""
+    # the song the feed listed 20 s ago is shown
+    monkeypatch.setattr("radioplayer.time.time", lambda: 1050.0)
+    details, callback, _ = await _times_setup(
+        mass, [_feed(1000), None], monkeypatch, heard_titles=True
+    )
+    await callback(details, 50)
+    assert details.stream_metadata is not None
+    await callback(details, 0)
+    assert details.stream_metadata is None
+
+
+async def test_call_from_before_a_restart_shows_nothing(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call still waiting for the feed when the stream starts over leaves the new session alone."""
+    monkeypatch.setattr("radioplayer.time.time", lambda: 1050.0)
+    details, callback, _ = await _times_setup(mass, [_feed(1000)], monkeypatch, heard_titles=True)
+    provider: Any = callback.__self__
+    await callback(details, 50)
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_events(*_ids: str) -> dict[str, Any] | None:
+        waiting.set()
+        await release.wait()
+        return _feed(1000)
+
+    provider._events = slow_events  # noqa: SLF001
+    first = asyncio.create_task(callback(details, 60))
+    await waiting.wait()
+    # the stream starts over meanwhile, with nothing shown yet
+    provider._session(details, 0)  # noqa: SLF001
+    details.stream_metadata = None
+    release.set()
+    await first
+    assert details.stream_metadata is None
+
+
 async def test_station_without_flips_has_no_bar(
     mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
