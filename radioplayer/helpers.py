@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import unicodedata
 import zlib
@@ -405,7 +406,9 @@ def parse_service(service: Any) -> tuple[str, str | None, list[str]] | None:
     return name, _text(service.get("imageUrl")) or None, urls
 
 
-def parse_now_playing(events: dict[str, Any], now: float) -> StreamMetadata | None:
+def parse_now_playing(
+    events: dict[str, Any], now: float, *, songs: bool = True
+) -> StreamMetadata | None:
     """
     Return what plays now according to an answer of the events feed.
 
@@ -416,6 +419,7 @@ def parse_now_playing(events: dict[str, Any], now: float) -> StreamMetadata | No
 
     :param events: The answer of the events feed.
     :param now: The current time, in seconds since the epoch.
+    :param songs: False to leave a song out, as when another song is shown.
     """
     results = events.get("results")
     current = results.get("now") if isinstance(results, dict) else None
@@ -426,26 +430,49 @@ def parse_now_playing(events: dict[str, Any], now: float) -> StreamMetadata | No
     image = _text(current.get("imageUrl")) or None
     stop = _epoch(current.get("stopTime"))
     is_song = current.get("song") is True and bool(title)
-    extra: dict[str, Any] = {}
-    if is_song and (stop is None or now <= stop + STALE_AFTER_SECONDS):
-        cover = image if image and COVER_PATH in image else None
+    if songs and is_song and (stop is None or now <= stop + STALE_AFTER_SECONDS):
         start = _epoch(current.get("startTime")) if HAS_SONG_TIMES else None
+        progress = None
         if start is not None and stop is not None and stop - start >= 1:
             duration = round(stop - start)
-            elapsed = min(max(now - start, 0), duration)
-            # whole seconds, as older and newer servers type them differently; at least 1,
-            # as servers 2.7 and 2.8 take an elapsed time of 0 for none and show the queue's
-            whole = max(int(elapsed), 1)
-            extra["duration"] = duration
-            extra["elapsed_time"] = whole
-            extra["elapsed_time_last_updated"] = now - elapsed + whole
-        return StreamMetadata(title=title, artist=artist or None, image_url=cover, **extra)
+            progress = (duration, min(max(now - start, 0), duration))
+        return song_metadata(title, artist, image, progress, now)
     station_title = _text(current.get("serviceName"))
     if is_song or not (title or station_title):
         # an ended song still names its cover, never the logo, so it shows nothing
         return None
     logo = image if image and COVER_PATH not in image else None
     return StreamMetadata(title=title or station_title, image_url=logo)
+
+
+def song_metadata(
+    title: str,
+    artist: str,
+    image: str | None,
+    progress: tuple[int, float] | None,
+    now: float,
+) -> StreamMetadata:
+    """
+    Return the metadata of a song, with its progress when it has one.
+
+    :param title: The title of the song.
+    :param artist: The artist, empty when unknown.
+    :param image: The picture of the feed: the cover, or else the logo of the station.
+    :param progress: The length in whole seconds and the seconds played at ``now``; None for
+        a song without progress bar.
+    :param now: The current time, in seconds since the epoch.
+    """
+    cover = image if image and COVER_PATH in image else None
+    extra: dict[str, Any] = {}
+    if HAS_SONG_TIMES and progress is not None:
+        duration, elapsed = progress
+        # whole seconds, as older and newer servers type them differently; at least 1,
+        # as servers 2.7 and 2.8 take an elapsed time of 0 for none and show the queue's
+        whole = max(int(elapsed), 1)
+        extra["duration"] = duration
+        extra["elapsed_time"] = whole
+        extra["elapsed_time_last_updated"] = now - elapsed + whole
+    return StreamMetadata(title=title, artist=artist or None, image_url=cover, **extra)
 
 
 def song_times_changed(current: StreamMetadata, new: StreamMetadata) -> bool:
@@ -482,6 +509,58 @@ def copy_song_times(source: StreamMetadata, target: StreamMetadata) -> None:
         target.duration = source.duration
         target.elapsed_time = source.elapsed_time
         target.elapsed_time_last_updated = source.elapsed_time_last_updated
+
+
+@dataclass(frozen=True)
+class Item:
+    """A song of the feed with the times it plays."""
+
+    start: float
+    stop: float
+    title: str
+    artist: str
+    image: str | None
+
+    @property
+    def duration(self) -> int:
+        """Return the length of the song in whole seconds."""
+        return round(self.stop - self.start)
+
+
+def timed_item(raw: Any) -> Item | None:
+    """
+    Return a song of the feed with its start and end, or None when it lacks either.
+
+    :param raw: One item of the events feed.
+    """
+    if not isinstance(raw, dict) or raw.get("song") is not True:
+        return None
+    title, start, stop = (
+        _text(raw.get("name")),
+        _epoch(raw.get("startTime")),
+        _epoch(raw.get("stopTime")),
+    )
+    if not title or start is None or stop is None or stop - start < 1:
+        return None
+    return Item(
+        start, stop, title, _text(raw.get("artistName")), _text(raw.get("imageUrl")) or None
+    )
+
+
+def timed_items(events: Any) -> list[Item]:
+    """
+    Return the songs of a feed answer that have a start and an end, oldest first.
+
+    :param events: The answer of the events feed: ``now`` and ``previous``, which lists
+        songs twice at times.
+    """
+    results = events.get("results") if isinstance(events, dict) else None
+    if not isinstance(results, dict):
+        return []
+    previous = results.get("previous")
+    listed = [*(previous if isinstance(previous, list) else []), results.get("now")]
+    found = {item.start: item for raw in listed if (item := timed_item(raw))}
+    return [found[start] for start in sorted(found)]
 
 
 def parse_history(events: Any) -> list[tuple[str, str | None, str, str | None]]:
@@ -556,9 +635,11 @@ def _text(value: Any) -> str:
 def _epoch(value: Any) -> float | None:
     """Return a feed time (epoch seconds, as text) as a number, or None when it is none."""
     try:
-        return float(value) if value not in (None, "") else None
+        number = float(value) if value not in (None, "") else None
     except TypeError, ValueError:
         return None
+    # "nan" and "inf" parse but break every sum with them
+    return number if number is not None and math.isfinite(number) else None
 
 
 def default_countries(timezone: str, locale: str) -> list[str]:

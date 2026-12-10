@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import weakref
 from collections.abc import AsyncGenerator, Sequence
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -73,7 +74,9 @@ from .helpers import (
     split_stations,
     split_stream_title,
     station_prefix,
+    timed_item,
 )
+from .sync import Session, delay_of, enabled, is_hls, metadata_of, shown_item
 
 if TYPE_CHECKING:
     from music_assistant_models.config_entries import ProviderConfig
@@ -116,6 +119,9 @@ FEED_RETRY_SECONDS: Final[int] = 60
 # how often the server asks the provider what plays; the feed itself is asked at most
 # as often as it says (pollNext), whatever the number of players on the station
 STREAM_METADATA_UPDATE_INTERVAL: Final[int] = 5
+# a flip of the title is acted on at once, but the clock decides the song of a stream
+# without titles, and a song starts to be shown within this many seconds of its time
+SYNC_METADATA_UPDATE_INTERVAL: Final[int] = 2
 
 
 async def setup(
@@ -135,6 +141,8 @@ class RadioplayerProvider(MusicProvider):
     # (None when the feed failed)
     _feeds: dict[str, tuple[float, dict[str, Any] | None]]
     _feed_locks: dict[str, asyncio.Lock]
+    # per playing stream, by the id of its stream details, until these are gone
+    _sessions: dict[int, Session]
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
         """Return the settings of the provider: the countries to search and own stations."""
@@ -174,6 +182,7 @@ class RadioplayerProvider(MusicProvider):
         self._throttler = Throttler(rate_limit=5, period=1)
         self._feeds = {}
         self._feed_locks = {}
+        self._sessions = {}
 
     @property
     def max_concurrent_streams(self) -> None:
@@ -458,27 +467,77 @@ class RadioplayerProvider(MusicProvider):
             can_seek=False,
             duration=0,
             stream_metadata_update_callback=self._update_stream_metadata,
-            stream_metadata_update_interval=STREAM_METADATA_UPDATE_INTERVAL,
+            stream_metadata_update_interval=(
+                SYNC_METADATA_UPDATE_INTERVAL if enabled() else STREAM_METADATA_UPDATE_INTERVAL
+            ),
             # the server then keeps the title of the stream aside instead of showing it
             data={STREAMDETAILS_INBAND_TITLE_HANDOFF_KEY: True},
         )
+
+    def _session(self, streamdetails: StreamDetails, elapsed_time: float) -> Session:
+        """Return what is kept of a playing stream; a stream played again starts over."""
+        key = id(streamdetails)
+        session = self._sessions.get(key)
+        if session is None:
+            weakref.finalize(streamdetails, self._sessions.pop, key, None)
+        if session is None:
+            session = self._sessions[key] = Session()
+        elif session.restarted(elapsed_time):
+            session = self._sessions[key] = Session.start(streamdetails.data)
+        return session
 
     async def _update_stream_metadata(
         self, streamdetails: StreamDetails, elapsed_time: int
     ) -> None:
         """Show what plays on a station."""
+        # first of all and before any wait: a title heard now is a flip of this moment
+        now = time.time()
         ids = parse_item_id(streamdetails.item_id)
         if ids is None:
             return
-        events = await self._events(*ids)
-        if events is None:
-            # the feed can't be reached: the title in the stream is all there is
-            data = streamdetails.data or {}
-            metadata = split_stream_title(str(data.get(STREAMDETAILS_INBAND_TITLE_KEY) or ""))
-        else:
-            metadata = parse_now_playing(events, time.time())
+        session = self._session(streamdetails, elapsed_time)
+        heard = enabled()
+        if heard:
+            session.observe(
+                streamdetails.data or {},
+                elapsed_time,
+                now,
+                time.monotonic(),
+                record=not is_hls(streamdetails),
+            )
+            # a call that comes while the last still looks for a cover adds nothing
+            if session.busy:
+                return
+            session.busy = True
+        try:
+            events = await self._events(*ids)
+            if events is None:
+                # the feed can't be reached: the title in the stream is all there is
+                data = streamdetails.data or {}
+                metadata = split_stream_title(str(data.get(STREAMDETAILS_INBAND_TITLE_KEY) or ""))
+            elif heard:
+                metadata = _heard_song(streamdetails, session, events, now)
+            else:
+                metadata = parse_now_playing(events, now)
+            await self._show(streamdetails, session, metadata)
+        finally:
+            session.busy = False
+
+    async def _show(
+        self, streamdetails: StreamDetails, session: Session, metadata: StreamMetadata | None
+    ) -> None:
+        """
+        Show the metadata of a station unless it is what was made from the feed last time.
+
+        The last one is compared, not the one shown: the cover search corrects its title.
+        """
+        # a call from before the stream started over shows nothing
+        if self._sessions.get(id(streamdetails)) is not session:
+            return
         current = streamdetails.stream_metadata
-        if _same_item(current, metadata):
+        # nothing made yet and nothing now: clear what a play before this one left
+        made = session.last_metadata is not None or metadata is not None
+        if current is not None and made and _same_item(session.last_metadata, metadata):
             # keep a cover the server found, unless the feed has one by now
             if current and metadata and metadata.image_url:
                 current.image_url = metadata.image_url
@@ -486,6 +545,7 @@ class RadioplayerProvider(MusicProvider):
             if current and metadata and song_times_changed(current, metadata):
                 copy_song_times(metadata, current)
             return
+        session.last_metadata = metadata
         streamdetails.stream_metadata = metadata
         if metadata and metadata.artist and not metadata.image_url:
             await self.mass.metadata.update_radio_stream_artwork(streamdetails)
@@ -638,6 +698,30 @@ def _catalog_id(item_id: str) -> tuple[str, str]:
     if ids is None or ids[0] not in COUNTRIES:
         raise MediaNotFoundError(f"Unknown station: {item_id}")
     return ids
+
+
+def _heard_song(
+    streamdetails: StreamDetails, session: Session, events: dict[str, Any], now: float
+) -> StreamMetadata | None:
+    """Return the metadata of the song that is heard now, when the feed is ahead of the stream."""
+    session.add_feed(events, now)
+    results = events.get("results")
+    held = shown_item(
+        session.timeline.values(),
+        session.flips,
+        session.held,
+        now,
+        delay_of(streamdetails),
+        proven=session.proven,
+    )
+    if held:
+        session.held = held
+        session.proven = session.proven or (held.icy and held.item is not None)
+        return metadata_of(held, now)
+    # no song to show: the item of the feed that is no song, or else the station itself;
+    # a song the feed lists without times can't be placed, so it is shown as before
+    untimed = not isinstance(results, dict) or timed_item(results.get("now")) is None
+    return parse_now_playing(events, now, songs=untimed)
 
 
 def _same_item(current: StreamMetadata | None, new: StreamMetadata | None) -> bool:

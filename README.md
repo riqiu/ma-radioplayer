@@ -15,9 +15,14 @@ the programme.
 - **During a song:** the artist, the title and the cover from Radioplayer. When the feed only
   has the station logo for that song, Music Assistant looks for a cover itself, as it does for
   other radio stations.
-- **Progress:** when the feed gives the start and the end of the song, the player shows how
-  far the song is and how long it lasts. Servers whose Music Assistant is too old for these
-  fields (before 2.7) show the artist, title and cover as before.
+- **In step with what you hear** (Music Assistant 2.11 or later): the feed lists a song when
+  the station starts it, but the stream reaches you 20 seconds to a minute later. The song
+  changes when the stream's own title says it has started. On a station whose stream titles
+  name the songs of the feed, the player then also shows how far the song is and how long it
+  lasts. On other stations, and on HLS streams, the song follows the feed with a fixed delay
+  and there is no progress bar, as the exact moment is not known.
+- **Progress on Music Assistant 2.10:** the song changes when the feed lists it, and the
+  player shows how far it is from the start and end the feed gives.
 - **Between songs** (adverts, news, talk): the name of the programme or the station, with its
   logo, and no artist.
 - **When the feed can't be reached:** the title the stream carries, as for any other radio
