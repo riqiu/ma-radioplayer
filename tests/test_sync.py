@@ -382,6 +382,32 @@ def test_hls_records_no_flips() -> None:
     assert session.last_inband == "B - Two"
 
 
+def test_hls_flip_bar_follows_the_segment_length() -> None:
+    """A flip takes the bar of its stream; HLS flips of long segments get none."""
+    session = Session()
+    session.observe(_data(now="A - One"), 0, 1000, 500, bar=False)
+    session.observe(_data((30, 510, "MADCON - Beggin")), 2, 1002, 502, bar=False)
+    session.observe(_data(now="MADCON - Beggin"), 30, 1030, 530, bar=False)
+    assert [(f.title, f.first, f.bar) for f in session.flips] == [
+        ("A - One", True, False),
+        ("MADCON - Beggin", False, False),
+    ]
+    two = Item(1000, 1230, "Beggin", "MADCON", None)
+    held = shown_item([two], session.flips[1:], None, 1031, 20)
+    assert held is not None
+    assert (held.item, held.heard, held.icy) == (two, None, True)
+    # the same flip on a stream with a bar starts it at the flip
+    held = shown_item([two], [Flip("MADCON - Beggin", 1030)], None, 1031, 20)
+    assert held is not None
+    assert held.heard == 1030
+    # the tune-in cap is unchanged by the bar
+    first = Flip("MADCON - Beggin", 1030, first=True, bar=False)
+    first_held = shown_item([two], [first], None, 1031, 20)
+    assert first_held is not None
+    assert first_held.heard is None
+    assert first_held.until == 1030 + two.duration + sync.HOLD_EXTRA_SECONDS
+
+
 def test_overlapping_songs_switch_on_time() -> None:
     """A song that starts before the shown one ends, and runs on, is shown from its start."""
     beat = timed_items(_feed("beat"))
