@@ -1198,13 +1198,21 @@ async def test_hls_rate_limit_waits(mass: MusicAssistant, monkeypatch: pytest.Mo
     update = provider._update_stream_metadata  # noqa: SLF001
     await update(details, 0)
     module = sys.modules[type(provider).__module__]
-    for status, headers, least in ((429, {"Retry-After": "300"}, 299), (503, {}, 59)):
+    for status, headers, least in (
+        (429, {"Retry-After": "300"}, 299),
+        (503, {}, 59),
+        # a broken header never stops reading for good nor turns the pace off
+        (429, {"Retry-After": "inf"}, 59),
+        (429, {"Retry-After": "nan"}, 59),
+        (429, {"Retry-After": "999999"}, 3599),
+    ):
         playlists.answers[MEDIA] = aiohttp.ClientResponseError(
             cast("Any", None), (), status=status, headers=cast("Any", headers)
         )
         _due(session())
         await update(details, 10)
         assert session().hls_next_fetch >= time.monotonic() + least
+        assert session().hls_next_fetch <= time.monotonic() + 3601
     assert module.FEED_RETRY_SECONDS == 60
 
 

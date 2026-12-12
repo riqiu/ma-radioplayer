@@ -12,6 +12,7 @@ last song in it during adverts and talk.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import weakref
 from collections.abc import AsyncGenerator, Sequence
@@ -147,9 +148,10 @@ async def setup(
 def _retry_after(err: aiohttp.ClientResponseError) -> float:
     """Return the seconds a service asks to wait, 0 when it says none."""
     try:
-        return max(float((err.headers.get("Retry-After") if err.headers else None) or 0), 0.0)
+        seconds = float((err.headers.get("Retry-After") if err.headers else None) or 0)
     except ValueError:
         return 0.0
+    return min(max(seconds, 0.0), 3600.0) if math.isfinite(seconds) else 0.0
 
 
 class RadioplayerProvider(MusicProvider):
@@ -641,9 +643,11 @@ class RadioplayerProvider(MusicProvider):
                 body += chunk
                 if len(body) >= MAX_PLAYLIST_BYTES:
                     break
-            text = bytes(body[:MAX_PLAYLIST_BYTES]).decode(
-                response.charset or "utf-8", errors="replace"
-            )
+            raw = bytes(body[:MAX_PLAYLIST_BYTES])
+            try:
+                text = raw.decode(response.charset or "utf-8", errors="replace")
+            except LookupError:  # a charset Python does not know
+                text = raw.decode("utf-8", errors="replace")
             return text, str(response.real_url)
 
     async def _show(
