@@ -648,7 +648,7 @@ class RadioplayerProvider(MusicProvider):
             return None, media_url, playlist.target_duration, last, None
         try:
             head: bytes | None = await self._get_head(segment.url)
-        except Exception as err:  # noqa: BLE001
+        except Exception as err:
             if isinstance(err, aiohttp.ClientResponseError) and err.status in (429, 503):
                 raise  # the back-off of a failed read applies
             # the playlist's own title still names a song; the head is retried next time
