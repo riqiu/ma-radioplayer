@@ -880,6 +880,8 @@ AD_TEXTS: Final[dict[str, str]] = {
     "es": "Publicidad",
     "it": "Pubblicità",
     "da": "Reklame",
+    "nb": "Reklame",
+    "nn": "Reklame",
     "no": "Reklame",
     "fi": "Mainos",
     "sv": "Reklam",

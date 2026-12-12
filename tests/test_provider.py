@@ -1448,6 +1448,7 @@ def _ads(start: str, *, count: int = 3) -> str:
         ("nl_BE", "Reclame"),
         ("fr_FR", "Publicité"),
         ("de-DE", "Werbung"),
+        ("nb_NO", "Reklame"),
         ("pt_PT", "Advertisement"),
         ("en_US", "Advertisement"),
         ("", "Advertisement"),
@@ -1542,3 +1543,15 @@ async def test_ad_screen_uses_the_logo_and_no_cover_search(
     await provider._update_stream_metadata(details, 6)  # noqa: SLF001
     assert details.stream_metadata is not None
     assert details.stream_metadata.image_url is None
+
+
+async def test_ad_title_on_an_old_server_is_never_shown(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without heard titles the ad's stand-in title in the data shows as nothing, never as text."""
+    provider, details, _, _, _ = await _hls_setup(mass, monkeypatch)
+    sync_mod = sys.modules[f"{type(provider).__module__}.sync"]
+    monkeypatch.setattr(sync_mod, "HAS_HEARD_TITLES", False)
+    details.data[STREAMDETAILS_INBAND_TITLE_KEY] = sync_mod.ad_title("1000.5", 15)
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    assert details.stream_metadata is None

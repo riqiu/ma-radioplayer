@@ -571,3 +571,24 @@ def test_ad_without_a_song_before_it_goes_back_to_the_clock(songs: list[Item]) -
     assert after is not None
     assert after.item is not None
     assert not after.icy
+
+
+def test_an_older_ad_does_not_come_back() -> None:
+    """Once the newest ad is over, an older ad of unknown length is not shown again."""
+    flips = [_ad_flip("1", 0), _ad_flip("2", 15, AD_NOW + 40)]
+    assert shown_item([], flips, None, AD_NOW + 50, 20) is not None
+    assert shown_item([], flips, None, AD_NOW + 66, 20) is None
+
+
+def test_text_from_before_an_ad_does_not_come_back(songs: list[Item]) -> None:
+    """On a proven station a text title before an ad is not shown again after it."""
+    text = Flip("Some Artist - Not Listed", TUBEWAY + 100)
+    shown = shown_item(songs, [text], None, TUBEWAY + 101, 20, proven=True)
+    assert shown is not None
+    assert shown.text
+    flips = [text, _ad_flip("1", 10, TUBEWAY + 110)]
+    ad = shown_item(songs, flips, shown, TUBEWAY + 112, 20, proven=True)
+    assert ad is not None
+    assert ad.ad
+    after = shown_item(songs, flips, ad, TUBEWAY + 125, 20, proven=True)
+    assert after is None or not after.text

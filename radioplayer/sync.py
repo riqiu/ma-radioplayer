@@ -364,7 +364,7 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
         return ad
     if held and held.ad:
         # the ad is over: go on from the song before it, which is never shown again
-        held = Held(held.prev, None, 0.0, icy=True, flip_time=held.flip_time) if held.prev else None
+        held = Held(held.prev, None, 0.0, icy=True, flip_time=held.flip_time)
     held = _flip_held(songs, flips, held)
     if held and held.icy and now <= held.until:
         return held
@@ -382,15 +382,10 @@ def _ad_held(
     An ad shows for its length plus a margin; a later title that names a song of the feed ends it.
     A station name or unknown title inside the window does not, nor does a title that is no ad.
     """
-    ads = [
-        f
-        for f in flips
-        if f.ad_seconds is not None
-        and now < f.time + (f.ad_seconds or TEXT_SECONDS) + HOLD_EXTRA_SECONDS
-    ]
-    if not ads:
+    # the newest ad only: once it is over, an older ad of unknown length does not come back
+    ad = next((f for f in reversed(flips) if f.ad_seconds is not None), None)
+    if ad is None or now >= ad.time + (ad.ad_seconds or TEXT_SECONDS) + HOLD_EXTRA_SECONDS:
         return None
-    ad = max(ads, key=lambda f: f.time)
     if any(f.time > ad.time and _match(songs, f) for f in flips):
         return None
     prev = held.prev if held and held.ad else (held.item if held else None)
