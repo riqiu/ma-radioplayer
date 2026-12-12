@@ -67,6 +67,16 @@ def test_parse_playlist() -> None:
     assert playlist.segments[0].url.startswith("https://streamcache.jpbgdigital.com/")
 
 
+@pytest.mark.parametrize(
+    ("value", "target"),
+    [("12", 12), ("0", 6), ("-4", 6), ("nan", 6), ("inf", 6), ("9999", 60), ("x", 6)],
+)
+def test_target_duration_is_clamped(value: str, target: float) -> None:
+    """A target duration that is not a sane number gives the default, a huge one the cap."""
+    text = f"#EXTM3U\n#EXT-X-TARGETDURATION:{value}\n#EXTINF:4,\na.aac\n"
+    assert parse_playlist(text, BASE).target_duration == target
+
+
 def test_master_gives_the_variant_the_server_plays() -> None:
     """The highest bandwidth wins, `#EXT-X-MEDIA` is never followed, a media playlist gives None."""
     assert media_playlist_url(_text("vrt_master.m3u8"), BASE) == (

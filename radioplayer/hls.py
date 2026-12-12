@@ -7,6 +7,7 @@ reads now and the title that segment's `#EXTINF` line carries.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Final
@@ -21,6 +22,8 @@ HLS_INPUT_BURST: Final[int] = getattr(constants, "HLS_RADIO_INPUT_BURST", 12)
 HLS_MIN_START_SEGMENTS: Final[int] = getattr(constants, "HLS_RADIO_MIN_START_SEGMENTS", 3)
 # the pace when a playlist has not said its target duration yet
 DEFAULT_TARGET_SECONDS: Final[float] = 6.0
+# a longer target duration is a mistake of the playlist
+MAX_TARGET_SECONDS: Final[float] = 60.0
 
 _ATTRIBUTE = re.compile(r'\w+="')
 _BANDWIDTH = re.compile(r"BANDWIDTH=(\d+)")
@@ -82,9 +85,11 @@ def parse_playlist(media_text: str, base_url: str) -> Playlist:
         line = raw.strip()
         if line.startswith("#EXT-X-TARGETDURATION:"):
             try:
-                target = float(line.partition(":")[2])
+                value = float(line.partition(":")[2])
             except ValueError:
                 continue
+            if math.isfinite(value) and value > 0:
+                target = min(value, MAX_TARGET_SECONDS)
         elif line.startswith("#EXTINF:"):
             try:
                 pending = (float(line[8:].partition(",")[0]), line)
