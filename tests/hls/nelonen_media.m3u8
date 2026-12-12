@@ -1,0 +1,19 @@
+#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-TARGETDURATION:6
+#EXT-X-MEDIA-SEQUENCE:5879899
+#EXT-X-DISCONTINUITY-SEQUENCE:0
+#EXT-X-PROGRAM-DATE-TIME:2026-12-12T13:13:25Z
+#EXTINF:5.99467, no desc
+https://aud-stream-suomipop.nm-elemental.nelonenmedia.fi/02940/seg256000-05879899.ts
+#EXTINF:5.99467, no desc
+https://aud-stream-suomipop.nm-elemental.nelonenmedia.fi/02940/seg256000-05879900.ts
+#EXTINF:5.99467, no desc
+https://aud-stream-suomipop.nm-elemental.nelonenmedia.fi/02940/seg256000-05879901.ts
+#EXTINF:5.99467, no desc
+https://aud-stream-suomipop.nm-elemental.nelonenmedia.fi/02940/seg256000-05879902.ts
+#EXTINF:5.99467, no desc
+https://aud-stream-suomipop.nm-elemental.nelonenmedia.fi/02940/seg256000-05879903.ts
+#EXTINF:5.99467, no desc
+https://aud-stream-suomipop.nm-elemental.nelonenmedia.fi/02940/seg256000-05879904.ts

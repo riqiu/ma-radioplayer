@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, cast
 
+import aiohttp
 import pytest
 from aiohttp import web
 from music_assistant_models.enums import MediaType, ProviderTier, StreamType
@@ -956,3 +957,319 @@ async def test_title_set_at_the_first_call_is_the_tune_in(
         "Arme Joe",
         None,
     )
+
+
+MASTER = "https://hls.example/live/master.m3u8"
+MEDIA = "https://hls.example/live/media.m3u8"
+
+
+def _media(title: str, *, target: int = 10) -> str:
+    """Return a media playlist whose segments all carry a title."""
+    lines = [f"#EXTM3U\n#EXT-X-TARGETDURATION:{target}"]
+    lines += [f'#EXTINF:{target},title="{title}",artist="Band"\n{n}.aac' for n in range(3)]
+    return "\n".join(lines)
+
+
+class _Playlists:
+    """Stand-in for the HTTP reads of the provider: what each address answers."""
+
+    def __init__(self) -> None:
+        self.answers: dict[str, Any] = {
+            MASTER: f"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{MEDIA}\n",
+            MEDIA: _media("Song One"),
+        }
+        self.reads: list[str] = []
+
+    async def __call__(self, url: str) -> tuple[str, str]:
+        self.reads.append(url)
+        answer = self.answers[url]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer, url
+
+
+async def _hls_setup(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, Any, Any, _Playlists, list[str]]:
+    """Return the provider, stream details, session getter, playlists and handed-over titles."""
+    provider: Any = await _provider(mass)
+    loaded_sync = sys.modules[f"{type(provider).__module__}.sync"]
+    handed: list[str] = []
+    monkeypatch.setattr(loaded_sync, "record_inband_title", lambda _d, title: handed.append(title))
+    details = await provider.get_stream_details("056-5067", MediaType.RADIO)
+    details.path = MASTER
+    playlists = _Playlists()
+    provider._get_text = playlists  # noqa: SLF001
+
+    async def events(*_ids: str) -> dict[str, Any] | None:
+        return None
+
+    provider._events = events  # noqa: SLF001
+    return provider, details, lambda: provider._sessions[id(details)], playlists, handed  # noqa: SLF001
+
+
+def _segments_of(titles: list[str], target: int) -> str:
+    """Return a media playlist whose segments carry one title each, oldest first."""
+    lines = [f"#EXTM3U\n#EXT-X-TARGETDURATION:{target}"]
+    lines += [f'#EXTINF:{target},title="{t}",artist="Band"\n{n}.aac' for n, t in enumerate(titles)]
+    return "\n".join(lines)
+
+
+def _due(session: Any) -> None:
+    session.hls_next_fetch = 0.0
+
+
+async def test_hls_title_shown_when_the_feed_is_down(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The title in the playlist of an HLS stream is what shows while the feed is down."""
+    provider, details, session, playlists, handed = await _hls_setup(mass, monkeypatch)
+    # the server of the tests has no heard titles: the title is read, so it is the stream's
+    monkeypatch.setattr(
+        sys.modules[f"{type(provider).__module__}.sync"], "record_inband_title", None
+    )
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    assert details.data[STREAMDETAILS_INBAND_TITLE_KEY] == "Band - Song One"
+    assert details.stream_metadata is not None
+    assert (details.stream_metadata.artist, details.stream_metadata.title) == ("Band", "Song One")
+    assert playlists.reads == [MASTER, MEDIA]
+    assert handed == []
+    assert session().hls_media_url == MEDIA
+
+
+async def test_hls_title_handed_over_once_per_title(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One playlist per target duration, one hand-over per new title."""
+    provider, details, session, playlists, handed = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    await update(details, 0)
+    # the next callback comes before the next segment: no read
+    await update(details, 2)
+    assert playlists.reads == [MASTER, MEDIA]
+    _due(session())
+    await update(details, 10)
+    assert playlists.reads == [MASTER, MEDIA, MEDIA]
+    assert handed == ["Band - Song One"]
+    playlists.answers[MEDIA] = _media("Song Two")
+    _due(session())
+    await update(details, 20)
+    assert handed == ["Band - Song One", "Band - Song Two"]
+
+
+async def test_hls_token_expired_resolves_again(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 403 on the media playlist reads the station address again next time."""
+    provider, details, session, playlists, handed = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    await update(details, 0)
+    playlists.answers[MEDIA] = aiohttp.ClientResponseError(
+        cast("Any", None), (), status=403, message="expired"
+    )
+    _due(session())
+    await update(details, 10)
+    assert session().hls_media_url is None
+    assert session().hls_errors == 1
+    playlists.answers[MEDIA] = _media("Song Two")
+    _due(session())
+    await update(details, 20)
+    assert session().hls_errors == 0
+    assert handed[-1] == "Band - Song Two"
+    assert playlists.reads[-2:] == [MASTER, MEDIA]
+
+
+async def test_hls_errors_never_break_the_callback(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing read only logs; the third failure in a row waits a minute."""
+    provider, details, session, playlists, handed = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    playlists.answers[MASTER] = TimeoutError()
+    for position in (0, 10, 20):
+        if position:
+            _due(session())
+        await update(details, position)
+    assert session().hls_errors == 3
+    assert session().hls_next_fetch > time.monotonic() + 30
+    assert handed == []
+    assert details.stream_metadata is None
+
+
+async def test_hls_path_change_clears_the_reader(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new stream address (the server's restart) starts the reader over."""
+    provider, details, session, playlists, handed = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    await update(details, 0)
+    assert session().hls_media_url == MEDIA
+    other = "https://other.example/master.m3u8"
+    playlists.answers[other] = _media("Other Song")
+    details.path = other
+    await update(details, 5)
+    assert session().hls_source == other
+    assert handed == ["Band - Song One", "Band - Other Song"]
+
+
+async def test_non_hls_stream_reads_no_playlist(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only an HLS stream is read."""
+    provider, details, _, playlists, _ = await _hls_setup(mass, monkeypatch)
+    details.path = "https://streams.example/056-5067.mp3"
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    assert playlists.reads == []
+
+
+async def test_hls_pace_follows_the_target_duration(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One playlist is read per target duration, whatever the playlist says it is now."""
+    provider, details, _, playlists, _ = await _hls_setup(mass, monkeypatch)
+    clock = [1000.0]
+    module = sys.modules[type(provider).__module__]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    update = provider._update_stream_metadata  # noqa: SLF001
+    await update(details, 0)
+    assert len(playlists.reads) == 2
+    for now in (1002.0, 1009.9):
+        clock[0] = now
+        await update(details, 1)
+    assert len(playlists.reads) == 2
+    clock[0] = 1010.0
+    playlists.answers[MEDIA] = _media("Song Two", target=4)
+    await update(details, 2)
+    assert len(playlists.reads) == 3
+    clock[0] = 1013.9
+    await update(details, 3)
+    assert len(playlists.reads) == 3
+    clock[0] = 1014.0
+    await update(details, 4)
+    assert len(playlists.reads) == 4
+
+
+@pytest.mark.parametrize(("start", "title"), [(36, "Middle"), (None, "Middle"), (12, "Newest")])
+async def test_hls_reads_where_the_server_reads(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch, start: int | None, title: str
+) -> None:
+    """The title is the one of the segment the server's start puts ffmpeg on."""
+    provider, details, _, playlists, handed = await _hls_setup(mass, monkeypatch)
+    playlists.answers[MEDIA] = _segments_of(["Oldest", "Middle", "Newest"], 12)
+    loaded_sync = sys.modules[f"{type(provider).__module__}.sync"]
+    if start is not None:
+        details.data[loaded_sync.HLS_START_KEY] = start
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    assert handed == [f"Band - {title}"]
+
+
+async def test_hls_hand_over_failure_is_swallowed(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server that refuses the title does not break the callback or count as a failed read."""
+    provider, details, session, _, _ = await _hls_setup(mass, monkeypatch)
+
+    def refuse(_details: Any, _title: str) -> None:
+        raise RuntimeError
+
+    monkeypatch.setattr(
+        sys.modules[f"{type(provider).__module__}.sync"], "record_inband_title", refuse
+    )
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    assert session().hls_errors == 0
+
+
+async def test_hls_state_cleared_when_the_stream_is_not_hls(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream address that stops being HLS drops what the reader knew."""
+    provider, details, session, _, _ = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    await update(details, 0)
+    assert session().hls_media_url == MEDIA
+    details.path = "https://streams.example/056-5067.mp3"
+    await update(details, 5)
+    assert (session().hls_source, session().hls_media_url, session().hls_title) == (None,) * 3
+
+
+async def test_hls_rate_limit_waits(mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 429 or 503 waits at least the feed retry time, longer when the service asks."""
+    provider, details, session, playlists, _ = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    await update(details, 0)
+    module = sys.modules[type(provider).__module__]
+    for status, headers, least in (
+        (429, {"Retry-After": "300"}, 299),
+        (503, {}, 59),
+        # a broken header never stops reading for good nor turns the pace off
+        (429, {"Retry-After": "inf"}, 59),
+        (429, {"Retry-After": "nan"}, 59),
+        (429, {"Retry-After": "999999"}, 3599),
+    ):
+        playlists.answers[MEDIA] = aiohttp.ClientResponseError(
+            cast("Any", None), (), status=status, headers=cast("Any", headers)
+        )
+        _due(session())
+        await update(details, 10)
+        assert session().hls_next_fetch >= time.monotonic() + least
+        assert session().hls_next_fetch <= time.monotonic() + 3601
+    assert module.FEED_RETRY_SECONDS == 60
+
+
+async def test_hls_result_of_a_stream_that_started_over_is_dropped(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that returns after the stream address changed writes nothing and hands nothing."""
+    provider, details, session, playlists, handed = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    await update(details, 0)
+    handed.clear()
+    other = "https://other.example/master.m3u8"
+
+    async def slow(url: str) -> tuple[str, str]:
+        # the server restarts the stream while the playlist is read
+        session().clear_hls(other)
+        return _media("Late"), url
+
+    provider._get_text = slow  # noqa: SLF001
+    _due(session())
+    await update(details, 10)
+    assert handed == []
+    assert session().hls_media_url is None
+    assert playlists.reads == [MASTER, MEDIA]
+
+
+async def test_get_text_follows_redirects_and_reports_status(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch, aiohttp_server: Any
+) -> None:
+    """The final address after a redirect is the base; a 403 clears the media playlist."""
+    state = {"open": True}
+
+    async def master(_request: web.Request) -> web.StreamResponse:
+        raise web.HTTPFound("/x/m.m3u8")
+
+    async def master_two(_request: web.Request) -> web.StreamResponse:
+        return web.Response(text="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nmedia.m3u8\n")
+
+    async def media(_request: web.Request) -> web.StreamResponse:
+        if not state["open"]:
+            raise web.HTTPForbidden
+        return web.Response(text=_media("Served"))
+
+    app = web.Application()
+    app.router.add_get("/master.m3u8", master)
+    app.router.add_get("/x/m.m3u8", master_two)
+    app.router.add_get("/x/media.m3u8", media)
+    server = await aiohttp_server(app)
+    provider, details, session, _, handed = await _hls_setup(mass, monkeypatch)
+    del provider._get_text  # noqa: SLF001  # the real one reads from the test server
+    details.path = str(server.make_url("/master.m3u8"))
+    update = provider._update_stream_metadata  # noqa: SLF001
+    await update(details, 0)
+    assert session().hls_media_url == str(server.make_url("/x/media.m3u8"))
+    assert handed == ["Band - Served"]
+    state["open"] = False
+    _due(session())
+    await update(details, 10)
+    assert session().hls_media_url is None
+    assert session().hls_errors == 1

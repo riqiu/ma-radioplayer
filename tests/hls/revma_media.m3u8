@@ -1,0 +1,10 @@
+#EXTM3U
+#EXT-X-TARGETDURATION:11
+#EXT-X-MEDIA-SEQUENCE:179612331
+#EXT-X-DISCONTINUITY
+#EXTINF:10,title="The Power of Love",artist="Huey Lewis & The News"
+https://n03-eu1.rcs.revma.com/station/3_token/main/179612329.aac
+#EXTINF:10,title="The Power of Love",artist="Huey Lewis & The News"
+https://n03-eu1.rcs.revma.com/station/3_token/main/179612330.aac
+#EXTINF:10,title="The Power of Love",artist="Huey Lewis & The News"
+https://n03-eu1.rcs.revma.com/station/3_token/main/179612331.aac
