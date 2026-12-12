@@ -6,6 +6,7 @@ import pytest
 
 from radioplayer.hls import (
     Segment,
+    ad_marker,
     behind_seconds,
     extinf_title,
     id3_title,
@@ -266,3 +267,52 @@ def test_behind_seconds() -> None:
     # no start known: three segments
     assert behind_seconds(None, 12) == 24
     assert behind_seconds(None, 4) == 0
+
+
+def test_ad_markers_of_the_fixtures() -> None:
+    """Triton tags and jpbg `#EXTINF` lines name an ad's start and length; songs name none."""
+    assert ad_marker((HLS / "triton_ser_ad_tag.bin").read_bytes(), "") == ("1797081147093", 60.0)
+    # Tomorrowland sends a timestamp as the length: unknown
+    start, seconds = ad_marker((HLS / "triton_tml_ad_tag.bin").read_bytes(), "") or ("", -1)
+    assert (start.isdigit(), seconds) == (True, 0.0)
+    assert ad_marker((HLS / "triton_tml_tag.bin").read_bytes(), "") is None
+    ads = [
+        ad_marker(None, s.extinf)
+        for s in parse_playlist(_text("jpbg_ad_media.m3u8"), BASE).segments
+    ]
+    assert ads == [None] * 4 + [("1797081408.9560547", 14.5)] * 2
+    songs = [
+        ad_marker(None, s.extinf) for s in parse_playlist(_text("jpbg_media.m3u8"), BASE).segments
+    ]
+    assert [a and (a[0], round(a[1], 1)) for a in songs] == [
+        ("1797081236.0625017", 16.6),
+        ("1797081236.0625017", 16.6),
+        None,
+    ]
+
+
+def test_ad_marker_rules() -> None:
+    """The ad wins over a title in the same segment; no start, or a sentinel-less tag, is no ad."""
+    ad = _tag(
+        _text_frame("TIT2", "Some Ad"),
+        ("TXXX", b"\x03cue_type\x00ad"),
+        ("TXXX", b"\x03cue_time_start\x001000"),
+        ("TLEN", b"\x0030000"),
+    )
+    assert ad_marker(ad, "#EXTINF:10,Artist - Title") == ("1000", 30.0)
+    assert ad_marker(_ts(ad), "") == ("1000", 30.0)
+    for length, seconds in (("900000", 900.0), ("900001", 0.0), ("0", 0.0), ("x", 0.0)):
+        tag = _tag(
+            ("TXXX", b"\x03cue_type\x00ad"),
+            ("TXXX", b"\x03cue_time_start\x001000"),
+            ("TLEN", b"\x00" + length.encode()),
+        )
+        assert ad_marker(tag, "") == ("1000", seconds), length
+    # a marker without a start is left out: the address would restart the window per segment
+    assert ad_marker(_tag(("TXXX", b"\x03cue_type\x00ad")), "#EXTINF:10,") is None
+    comment = '#EXTINF:8,comment="VASTAdButler825334-1797081236.06-16.5"'
+    assert ad_marker(b"", comment) == ("1797081236.06", 16.5)
+    # an id that is no ad, and a malformed field
+    assert ad_marker(None, '#EXTINF:8,comment="MR30829-1797081236.06-16.5"') is None
+    assert ad_marker(None, '#EXTINF:8,comment="COMinsert1-x-y"') is None
+    assert ad_marker(None, '#EXTINF:8,comment="COMinsert1"') is None

@@ -2,18 +2,16 @@
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 from music_assistant_models.enums import StreamType
+from music_assistant_models.streamdetails import StreamMetadata
 
 from music_assistant.controllers.streams.constants import STREAMDETAILS_INBAND_TITLE_KEY
 from radioplayer import helpers, sync
 from radioplayer.helpers import Item, timed_items
 from radioplayer.sync import Flip, Held, Session, names_item, shown_item
-
-if TYPE_CHECKING:
-    from music_assistant_models.streamdetails import StreamMetadata
 
 FEEDS = Path(__file__).parent / "feeds"
 # De Tijdloze: Madcon from 1796764217 to 1796764431, Tubeway Army up to 1796764746
@@ -460,3 +458,137 @@ def test_old_flip_does_not_return_after_the_hold() -> None:
     assert (held.item, held.icy) == (s2, False)
     for now in (1325, 1340):
         assert shown_item(timeline, [flip], held, now, 20, proven=True) == held
+
+
+AD_NOW = 1_000_000.0
+
+
+def _ad_flip(start: str, seconds: float, time: float = AD_NOW) -> Flip:
+    title = sync.ad_title(start, seconds)
+    return Flip(title, time, ad_seconds=sync.ad_of(title))
+
+
+def test_ad_title() -> None:
+    """The sentinel carries the start and the rounded seconds; other titles are no ads."""
+    assert sync.AD_TITLE_PREFIX == "\u2063radioplayer-ad:"
+    title = sync.ad_title("1797081408.95:x", 14.5)
+    assert sync.ad_of(title) == 14.0
+    assert sync.ad_of(sync.ad_title("1", 0)) == 0.0
+    assert sync.ad_of(sync.AD_TITLE_PREFIX + "garbage") == 0.0
+    assert sync.ad_of("Band - Song") is None
+    assert sync.ad_of(None) is None
+
+
+def test_ad_shown_on_an_unproven_station() -> None:
+    """An ad shows from its flip for its length plus a margin, without sentinel text or artist."""
+    ad = StreamMetadata(title="Reclame", image_url="logo")
+    flips = [_ad_flip("1", 30)]
+    held = shown_item([], flips, None, AD_NOW + 5, 20)
+    assert held is not None
+    assert (held.ad, held.item, held.flip_time, held.prev) == (True, None, AD_NOW, None)
+    assert sync.metadata_of(held, AD_NOW + 5, ad) is ad
+    assert shown_item([], flips, held, AD_NOW + 39, 20) is not None
+    assert shown_item([], flips, held, AD_NOW + 41, 20) is None
+    # an ad of unknown length holds TEXT_SECONDS plus the margin
+    unknown = [_ad_flip("2", 0)]
+    assert shown_item([], unknown, None, AD_NOW + 69, 20) is not None
+    assert shown_item([], unknown, None, AD_NOW + 71, 20) is None
+    # an ad never proves a station
+    assert not (held.icy and held.item is not None)
+
+
+def test_ad_ends_only_on_a_song() -> None:
+    """A station title inside the window keeps the ad; a title that names a song ends it."""
+    song = _item("Song", "Band", AD_NOW + 10, AD_NOW + 300)
+    station = Flip("Beach Radio", AD_NOW + 3)
+    flips = [_ad_flip("1", 60), station]
+    held = shown_item([song], flips, None, AD_NOW + 8, 20, proven=True)
+    assert held is not None
+    assert held.ad
+    named = Flip("Band - Song", AD_NOW + 20)
+    after = shown_item([song], [*flips, named], held, AD_NOW + 21, 20, proven=True)
+    assert after is not None
+    assert after.item == song
+    assert not after.ad
+    assert after.heard == AD_NOW + 20
+
+
+def test_equal_ads_in_a_row_are_two_flips() -> None:
+    """Two ads of one length with other starts are two titles: the screen lasts both."""
+    session = Session()
+    first, second = sync.ad_title("100", 15), sync.ad_title("116", 15)
+    assert first != second
+    session.observe(_data(now="Band - Song"), 0, AD_NOW - 50, 500)
+    session.observe(_data((15, 510, first)), 2, AD_NOW - 2, 502)
+    session.observe(_data(now=first), 15, AD_NOW, 515)
+    session.observe(_data((15, 520, second)), 16, AD_NOW + 1, 516)
+    session.observe(_data(now=second), 31, AD_NOW + 16, 531)
+    assert [f.ad_seconds for f in session.flips] == [None, 15.0, 15.0]
+    held = shown_item([], session.flips[:2], None, AD_NOW + 10, 20)
+    assert held is not None
+    assert held.flip_time == AD_NOW
+    # the first ad ended at +25; the second keeps the screen
+    later = shown_item([], session.flips, held, AD_NOW + 30, 20)
+    assert later is not None
+    assert later.ad
+    assert later.flip_time == AD_NOW + 16
+    assert shown_item([], session.flips, later, AD_NOW + 42, 20) is None
+
+
+def test_after_an_ad_the_song_from_before_is_not_shown_again(songs: list[Item]) -> None:
+    """A song hold running when an ad starts gives way to the ad, and stays gone after it."""
+    flip = Flip(IN_TUBEWAY, TUBEWAY + 40)
+    song = shown_item(songs, [flip], None, TUBEWAY + 41, 20)
+    assert song is not None
+    assert song.item is not None
+    ad = _ad_flip("1", 20, TUBEWAY + 100)
+    flips = [flip, ad]
+    held = shown_item(songs, flips, song, TUBEWAY + 105, 20, proven=True)
+    assert held is not None
+    assert held.ad
+    assert held.prev == song.item
+    # a second ad takes over and keeps what was before the first
+    flips.append(_ad_flip("2", 20, TUBEWAY + 115))
+    again = shown_item(songs, flips, held, TUBEWAY + 120, 20, proven=True)
+    assert again is not None
+    assert again.ad
+    assert again.prev == song.item
+    # expired: no sentinel text, no song from before the ad, never a bar
+    over = shown_item(songs, flips, again, TUBEWAY + 150, 20, proven=True)
+    assert over is None
+    # the provider keeps the ad as held while nothing is returned
+    assert shown_item(songs, flips, again, TUBEWAY + 151, 20, proven=True) is None
+
+
+def test_ad_without_a_song_before_it_goes_back_to_the_clock(songs: list[Item]) -> None:
+    """With nothing shown before the ad, the clock shows the song that plays after it."""
+    ad = _ad_flip("1", 20, TUBEWAY + 100)
+    held = shown_item(songs, [ad], None, TUBEWAY + 105, 20)
+    assert held is not None
+    assert held.ad
+    assert held.prev is None
+    after = shown_item(songs, [ad], held, TUBEWAY + 135, 20)
+    assert after is not None
+    assert after.item is not None
+    assert not after.icy
+
+
+def test_an_older_ad_does_not_come_back() -> None:
+    """Once the newest ad is over, an older ad of unknown length is not shown again."""
+    flips = [_ad_flip("1", 0), _ad_flip("2", 15, AD_NOW + 40)]
+    assert shown_item([], flips, None, AD_NOW + 50, 20) is not None
+    assert shown_item([], flips, None, AD_NOW + 66, 20) is None
+
+
+def test_text_from_before_an_ad_does_not_come_back(songs: list[Item]) -> None:
+    """On a proven station a text title before an ad is not shown again after it."""
+    text = Flip("Some Artist - Not Listed", TUBEWAY + 100)
+    shown = shown_item(songs, [text], None, TUBEWAY + 101, 20, proven=True)
+    assert shown is not None
+    assert shown.text
+    flips = [text, _ad_flip("1", 10, TUBEWAY + 110)]
+    ad = shown_item(songs, flips, shown, TUBEWAY + 112, 20, proven=True)
+    assert ad is not None
+    assert ad.ad
+    after = shown_item(songs, flips, ad, TUBEWAY + 125, 20, proven=True)
+    assert after is None or not after.text
