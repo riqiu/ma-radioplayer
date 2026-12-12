@@ -19,8 +19,10 @@ the programme.
   the station starts it, but the stream reaches you 20 seconds to a minute later. The song
   changes when the stream's own title says it has started. On a station whose stream titles
   name the songs of the feed, the player then also shows how far the song is and how long it
-  lasts. On other stations, and on HLS streams, the song follows the feed with a fixed delay
-  and there is no progress bar, as the exact moment is not known.
+  lasts. HLS stations whose stream names the song (an ID3 tag in the segments, or the playlist)
+  follow it the same way; the progress bar shows only when their segments last 6 seconds or
+  less. On other stations, and on HLS streams without titles, the song follows the feed with a
+  fixed delay and there is no progress bar, as the exact moment is not known.
 - **Progress on Music Assistant 2.10:** the song changes when the feed lists it, and the
   player shows how far it is from the start and end the feed gives.
 - **Between songs** (adverts, news, talk): the name of the programme or the station, with its

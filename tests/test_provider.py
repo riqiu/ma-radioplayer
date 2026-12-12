@@ -966,8 +966,24 @@ MEDIA = "https://hls.example/live/media.m3u8"
 def _media(title: str, *, target: int = 10) -> str:
     """Return a media playlist whose segments all carry a title."""
     lines = [f"#EXTM3U\n#EXT-X-TARGETDURATION:{target}"]
-    lines += [f'#EXTINF:{target},title="{title}",artist="Band"\n{n}.aac' for n in range(3)]
+    name = title.replace(" ", "_")
+    lines += [f'#EXTINF:{target},title="{title}",artist="Band"\n{name}-{n}.aac' for n in range(3)]
     return "\n".join(lines)
+
+
+class _Heads:
+    """Stand-in for the segment head reads: the bytes each address answers (none by default)."""
+
+    def __init__(self) -> None:
+        self.answers: dict[str, Any] = {}
+        self.reads: list[str] = []
+
+    async def __call__(self, url: str) -> bytes:
+        self.reads.append(url)
+        answer = self.answers.get(url, b"")
+        if isinstance(answer, Exception):
+            raise answer
+        return cast("bytes", answer)
 
 
 class _Playlists:
@@ -1000,6 +1016,7 @@ async def _hls_setup(
     details.path = MASTER
     playlists = _Playlists()
     provider._get_text = playlists  # noqa: SLF001
+    provider.heads = provider._get_head = _Heads()  # noqa: SLF001
 
     async def events(*_ids: str) -> dict[str, Any] | None:
         return None
@@ -1011,7 +1028,9 @@ async def _hls_setup(
 def _segments_of(titles: list[str], target: int) -> str:
     """Return a media playlist whose segments carry one title each, oldest first."""
     lines = [f"#EXTM3U\n#EXT-X-TARGETDURATION:{target}"]
-    lines += [f'#EXTINF:{target},title="{t}",artist="Band"\n{n}.aac' for n, t in enumerate(titles)]
+    lines += [
+        f'#EXTINF:{target},title="{t}",artist="Band"\n{t}-{n}.aac' for n, t in enumerate(titles)
+    ]
     return "\n".join(lines)
 
 
@@ -1273,3 +1292,142 @@ async def test_get_text_follows_redirects_and_reports_status(
     await update(details, 10)
     assert session().hls_media_url is None
     assert session().hls_errors == 1
+
+
+def _id3(*frames: tuple[str, bytes]) -> bytes:
+    """Return an ID3v2.3 tag of text frames (UTF-8) and raw frames."""
+    body = b"".join(n.encode() + len(d).to_bytes(4) + b"\x00\x00" + d for n, d in frames)
+    size = len(body)
+    syncsafe = bytes([(size >> 21) & 0x7F, (size >> 14) & 0x7F, (size >> 7) & 0x7F, size & 0x7F])
+    return b"ID3\x03\x00\x00" + syncsafe + body
+
+
+async def test_hls_segment_head_read_once_per_segment(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The head is read when the read point moves to a new segment; its tag beats the playlist."""
+    provider, details, session, playlists, handed = await _hls_setup(mass, monkeypatch)
+    heads = provider.heads
+    playlists.answers[MEDIA] = _segments_of(["Old", "New"], 4)
+    heads.answers["https://hls.example/live/Old-0.aac"] = _id3(("TIT2", b"\x03Tagged"))
+    heads.answers["https://hls.example/live/New-1.aac"] = _id3(("TIT2", b"\x03Newer"))
+    details.data[sync_module(provider).HLS_START_KEY] = 12
+    update = provider._update_stream_metadata  # noqa: SLF001
+    await update(details, 0)
+    # behind 0: the newest segment
+    assert heads.reads == ["https://hls.example/live/New-1.aac"]
+    assert handed == ["Newer"]
+    for _ in range(3):
+        _due(session())
+        await update(details, 5)
+    assert len(heads.reads) == 1
+    assert session().hls_last_segment == "https://hls.example/live/New-1.aac"
+    assert session().hls_titles is True
+    # the playlist moves on
+    playlists.answers[MEDIA] = _segments_of(["Old", "New", "Next"], 4)
+    _due(session())
+    await update(details, 10)
+    assert len(heads.reads) == 2
+    assert handed == ["Newer", "Band - Next"]
+
+
+async def test_hls_ad_segment_gives_no_title(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A segment whose tag marks an ad hands over nothing, whatever its playlist line says."""
+    provider, details, session, playlists, handed = await _hls_setup(mass, monkeypatch)
+    playlists.answers[MEDIA] = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,Some - Thing\nad.aac\n"
+    provider.heads.answers["https://hls.example/live/ad.aac"] = _id3(
+        ("TIT2", b"\x03AdEndbreak"), ("TXXX", b"\x03cue_type\x00ad")
+    )
+    details.data[sync_module(provider).HLS_START_KEY] = 12
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    assert handed == []
+    assert session().hls_titles is False
+    assert session().hls_last_segment == "https://hls.example/live/ad.aac"
+
+
+async def test_hls_failed_head_falls_back_to_the_playlist_and_retries(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A segment that cannot be read still gives its playlist title, and is tried again."""
+    provider, details, session, _, handed = await _hls_setup(mass, monkeypatch)
+    provider.heads.answers["https://hls.example/live/Song_One-1.aac"] = OSError("down")
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    assert handed == ["Band - Song One"]
+    assert session().hls_last_segment is None
+    assert session().hls_errors == 0
+    provider.heads.answers.clear()
+    _due(session())
+    await provider._update_stream_metadata(details, 10)  # noqa: SLF001
+    assert len(provider.heads.reads) == 2
+    assert session().hls_last_segment == "https://hls.example/live/Song_One-1.aac"
+    assert handed == ["Band - Song One"]
+
+
+def sync_module(provider: Any) -> Any:
+    """Return the sync module of the loaded provider."""
+    return sys.modules[f"{type(provider).__module__}.sync"]
+
+
+@pytest.mark.parametrize(
+    ("titles", "target", "flips", "bar"),
+    [(False, 10, 0, None), (True, 10, 2, False), (True, 4, 2, True)],
+)
+async def test_hls_heard_title_is_a_flip_only_with_titles(  # noqa: PLR0913
+    mass: MusicAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    titles: bool,
+    target: float,
+    flips: int,
+    bar: bool | None,
+) -> None:
+    """A heard title of an HLS stream is a flip once titles were handed over; the bar follows."""
+    provider, details, session, _, _ = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    sync_mod = sync_module(provider)
+    monkeypatch.setattr(sync_mod, "HAS_HEARD_TITLES", True)
+    await update(details, 0)
+    session().hls_titles = titles
+    session().hls_target = target
+    session().hls_next_fetch = float("inf")
+    details.data[STREAMDETAILS_INBAND_TITLE_KEY] = "A - One"
+    await update(details, 1)
+    details.data[sync_mod.PENDING_TITLES_KEY] = [(30, time.monotonic(), "B - Two")]
+    await update(details, 20)
+    details.data[STREAMDETAILS_INBAND_TITLE_KEY] = "B - Two"
+    details.data[sync_mod.PENDING_TITLES_KEY] = []
+    await update(details, 30)
+    assert len(session().flips) == flips
+    if bar is not None:
+        assert session().flips[-1].bar is bar
+
+
+async def test_hls_head_rate_limit_backs_off(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 429 on a segment head waits like a failed playlist read, with no playlist fallback."""
+    provider, details, session, _, handed = await _hls_setup(mass, monkeypatch)
+    provider.heads.answers["https://hls.example/live/Song_One-1.aac"] = aiohttp.ClientResponseError(
+        cast("Any", None), (), status=429, headers=cast("Any", {"Retry-After": "300"})
+    )
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    assert handed == []
+    assert session().hls_errors == 1
+    assert session().hls_next_fetch >= time.monotonic() + 299
+
+
+async def test_hls_segment_handed_over_once_after_a_failed_head(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retried head of a segment already handed over by its playlist title adds nothing."""
+    provider, details, session, _, handed = await _hls_setup(mass, monkeypatch)
+    url = "https://hls.example/live/Song_One-1.aac"
+    provider.heads.answers[url] = OSError("down")
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    provider.heads.answers[url] = _id3(("TIT2", b"\x03Other"))
+    _due(session())
+    await provider._update_stream_metadata(details, 10)  # noqa: SLF001
+    assert handed == ["Band - Song One"]
+    assert session().hls_last_segment == url
