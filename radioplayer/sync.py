@@ -166,6 +166,8 @@ class Session:
     # the segment whose head was read last, and whether a title was handed over this stream
     hls_last_segment: str | None = None
     hls_titles: bool = False
+    # the segment whose title was handed over last
+    hls_handed: str | None = None
 
     def clear_hls(self, source: str | None = None) -> None:
         """
@@ -181,6 +183,7 @@ class Session:
         self.hls_title = None
         self.hls_last_segment = None
         self.hls_titles = False
+        self.hls_handed = None
 
     @classmethod
     def start(cls, data: dict[str, Any] | None) -> Session:

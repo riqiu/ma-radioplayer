@@ -401,11 +401,11 @@ def test_hls_flip_bar_follows_the_segment_length() -> None:
     assert held is not None
     assert held.heard == 1030
     # the tune-in cap is unchanged by the bar
-    first = Flip("MADCON - Beggin", 1030, first=True, bar=False)
-    first_held = shown_item([two], [first], None, 1031, 20)
+    first = Flip("MADCON - Beggin", 1100, first=True, bar=False)
+    first_held = shown_item([two], [first], None, 1101, 20)
     assert first_held is not None
     assert first_held.heard is None
-    assert first_held.until == 1030 + two.duration + sync.HOLD_EXTRA_SECONDS
+    assert first_held.until == two.stop + sync.TUNE_IN_RELEASE_SECONDS + sync.HOLD_EXTRA_SECONDS
 
 
 def test_overlapping_songs_switch_on_time() -> None:

@@ -1368,3 +1368,66 @@ async def test_hls_failed_head_falls_back_to_the_playlist_and_retries(
 def sync_module(provider: Any) -> Any:
     """Return the sync module of the loaded provider."""
     return sys.modules[f"{type(provider).__module__}.sync"]
+
+
+@pytest.mark.parametrize(
+    ("titles", "target", "flips", "bar"),
+    [(False, 10, 0, None), (True, 10, 2, False), (True, 4, 2, True)],
+)
+async def test_hls_heard_title_is_a_flip_only_with_titles(  # noqa: PLR0913
+    mass: MusicAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    titles: bool,
+    target: float,
+    flips: int,
+    bar: bool | None,
+) -> None:
+    """A heard title of an HLS stream is a flip once titles were handed over; the bar follows."""
+    provider, details, session, _, _ = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    sync_mod = sync_module(provider)
+    monkeypatch.setattr(sync_mod, "HAS_HEARD_TITLES", True)
+    await update(details, 0)
+    session().hls_titles = titles
+    session().hls_target = target
+    session().hls_next_fetch = float("inf")
+    details.data[STREAMDETAILS_INBAND_TITLE_KEY] = "A - One"
+    await update(details, 1)
+    details.data[sync_mod.PENDING_TITLES_KEY] = [(30, time.monotonic(), "B - Two")]
+    await update(details, 20)
+    details.data[STREAMDETAILS_INBAND_TITLE_KEY] = "B - Two"
+    details.data[sync_mod.PENDING_TITLES_KEY] = []
+    await update(details, 30)
+    assert len(session().flips) == flips
+    if bar is not None:
+        assert session().flips[-1].bar is bar
+
+
+async def test_hls_head_rate_limit_backs_off(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 429 on a segment head waits like a failed playlist read, with no playlist fallback."""
+    provider, details, session, _, handed = await _hls_setup(mass, monkeypatch)
+    provider.heads.answers["https://hls.example/live/Song_One-1.aac"] = aiohttp.ClientResponseError(
+        cast("Any", None), (), status=429, headers=cast("Any", {"Retry-After": "300"})
+    )
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    assert handed == []
+    assert session().hls_errors == 1
+    assert session().hls_next_fetch >= time.monotonic() + 299
+
+
+async def test_hls_segment_handed_over_once_after_a_failed_head(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retried head of a segment already handed over by its playlist title adds nothing."""
+    provider, details, session, _, handed = await _hls_setup(mass, monkeypatch)
+    url = "https://hls.example/live/Song_One-1.aac"
+    provider.heads.answers[url] = OSError("down")
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    provider.heads.answers[url] = _id3(("TIT2", b"\x03Other"))
+    _due(session())
+    await provider._update_stream_metadata(details, 10)  # noqa: SLF001
+    assert handed == ["Band - Song One"]
+    assert session().hls_last_segment == url

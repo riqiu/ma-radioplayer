@@ -81,10 +81,12 @@ def test_id3_fixtures() -> None:
         id3_title((HLS / "triton_tml_tag.bin").read_bytes())
         == "MARTIN GARRIX - Live from Tomorrowland Thailand"
     )
-    for name in ("triton_ser_tag.bin", "triton_ser_ad_tag.bin", "triton_tml_ad_tag.bin"):
-        title = id3_title((HLS / name).read_bytes())
-        assert title is None or title not in ("AdEndbreak", "Adcount 2"), name
-    for name in ("triton_ser_ad_tag.bin", "triton_tml_ad_tag.bin", "jpbg_tag.bin"):
+    for name in (
+        "triton_ser_tag.bin",
+        "triton_ser_ad_tag.bin",
+        "triton_tml_ad_tag.bin",
+        "jpbg_tag.bin",
+    ):
         assert id3_title((HLS / name).read_bytes()) is None, name
 
 
@@ -102,6 +104,14 @@ def test_id3_encodings(enc: int) -> None:
     text = "Beyoncé"
     tag = _tag(_text_frame("TIT2", "Halo", enc), _text_frame("TPE1", text, enc))
     assert id3_title(tag) == "Beyoncé - Halo"
+
+
+def test_id3_data_length_indicator() -> None:
+    """A v2.4 frame with the data length flag has 4 bytes before its text."""
+    body = b"\x00\x00\x00\x05" + b"\x03Song"
+    frame = b"TIT2" + bytes([0, 0, 0, len(body)]) + b"\x00\x01" + body
+    tag = b"ID3\x04\x00\x00" + bytes([0, 0, 0, len(frame)]) + frame
+    assert id3_title(tag) == "Song"
 
 
 def test_id3_artist_and_empty_title() -> None:

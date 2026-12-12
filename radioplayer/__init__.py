@@ -569,7 +569,9 @@ class RadioplayerProvider(MusicProvider):
         session.hls_next_fetch = now + (session.hls_target or hls.DEFAULT_TARGET_SECONDS)
         source = session.hls_source
         try:
-            title, media_url, target, segment_url = await self._hls_title(streamdetails, session)
+            title, media_url, target, segment_url, read_url = await self._hls_title(
+                streamdetails, session
+            )
         except Exception as err:  # noqa: BLE001
             # the stream started over while the playlist was read: this answer is not for it
             if session.hls_source == source:
@@ -582,9 +584,12 @@ class RadioplayerProvider(MusicProvider):
         session.hls_target = target
         session.hls_last_segment = segment_url
         session.hls_next_fetch = now + target
-        if title is None or title == session.hls_title:
+        # a segment is handed over once: the retried head of one that fell back to its playlist
+        # title may name another song, which must not follow the first
+        if title is None or title == session.hls_title or read_url == session.hls_handed:
             return
         session.hls_title = title
+        session.hls_handed = read_url
         try:
             self._hand_over(streamdetails, title)
             session.hls_titles = True
@@ -620,7 +625,7 @@ class RadioplayerProvider(MusicProvider):
 
     async def _hls_title(
         self, streamdetails: StreamDetails, session: Session
-    ) -> tuple[str | None, str, float, str | None]:
+    ) -> tuple[str | None, str, float, str | None, str | None]:
         """
         Return the title the server reads now, the media playlist, its target duration, the segment.
 
@@ -640,14 +645,18 @@ class RadioplayerProvider(MusicProvider):
         segment = hls.read_point(playlist.segments, behind)
         last = session.hls_last_segment
         if segment is None or segment.url == last:
-            return None, media_url, playlist.target_duration, last
+            return None, media_url, playlist.target_duration, last, None
         try:
             head: bytes | None = await self._get_head(segment.url)
         except Exception as err:  # noqa: BLE001
-            # the playlist's own text still names a song; the head is tried again next time
+            if isinstance(err, aiohttp.ClientResponseError) and err.status in (429, 503):
+                raise  # the back-off of a failed read applies
+            # the playlist's own title still names a song; the head is retried next time
             self.logger.debug("HLS segment head of %s not read: %r", streamdetails.item_id, err)
-            return hls.segment_title(segment), media_url, playlist.target_duration, last
-        return hls.segment_title(segment, head), media_url, playlist.target_duration, segment.url
+            title = hls.segment_title(segment)
+            return title, media_url, playlist.target_duration, last, segment.url
+        title = hls.segment_title(segment, head)
+        return title, media_url, playlist.target_duration, segment.url, segment.url
 
     async def _get_head(self, url: str) -> bytes:
         """Return the first 16 KiB of a segment; the rest is never read."""

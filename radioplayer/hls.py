@@ -178,6 +178,8 @@ def _id3_frames(tag: bytes) -> dict[str, str] | None:
         raw = tag[pos + 4 : pos + 8]
         length = _syncsafe(raw) if version == 4 else int.from_bytes(raw)
         body = tag[pos + 10 : pos + 10 + length]
+        if version == 4 and tag[pos + 9] & 0x01:  # a data length indicator comes first
+            body = body[4:]
         pos += 10 + length
         if len(body) < 2 or name not in ("TIT2", "TPE1", "TXXX"):
             continue
