@@ -27,6 +27,10 @@ the programme.
   player shows how far it is from the start and end the feed gives.
 - **Between songs** (adverts, news, talk): the name of the programme or the station, with its
   logo, and no artist.
+- **Ads the stream marks** (HLS stations of Triton and jpbg): the station logo and the word for
+  advertisement in your language, with no artist and no progress bar, for as long as the ad lasts.
+  Known limit: an ad whose length the stream does not give holds the screen for up to 70 seconds,
+  so a song the feed lists late can show behind it.
 - **When the feed can't be reached:** the title the stream carries, as for any other radio
   station, until the feed answers again.
   On an HLS station that is the title its playlist names (`#EXTINF`, as `Artist - Title`, or

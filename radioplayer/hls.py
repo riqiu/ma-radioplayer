@@ -26,6 +26,11 @@ DEFAULT_TARGET_SECONDS: Final[float] = 6.0
 MAX_TARGET_SECONDS: Final[float] = 60.0
 
 _ATTRIBUTE = re.compile(r'\w+="')
+_COMMENT = re.compile(r'comment="([^"]*)"')
+# the ids of the ads of the jpbg streams
+_AD_IDS = ("COMinsert", "VASTAdButler")
+# a Triton `TLEN` above this (15 minutes, in ms) is no length: Tomorrowland sends a unix timestamp
+_MAX_AD_MS = 900_000
 _BANDWIDTH = re.compile(r"BANDWIDTH=(\d+)")
 
 
@@ -181,13 +186,15 @@ def _id3_frames(tag: bytes) -> dict[str, str] | None:
         if version == 4 and tag[pos + 9] & 0x01:  # a data length indicator comes first
             body = body[4:]
         pos += 10 + length
-        if len(body) < 2 or name not in ("TIT2", "TPE1", "TXXX"):
+        if len(body) < 2 or name not in ("TIT2", "TPE1", "TXXX", "TLEN"):
             continue
         text = _id3_text(body)
         if name != "TXXX":
             frames[name] = text.split("\x00")[0].strip()
-        elif text.startswith("cue_type\x00"):
-            frames["cue_type"] = text[9:].strip("\x00").strip()
+        else:
+            key, _, value = text.partition("\x00")
+            if key in ("cue_type", "cue_time_start"):
+                frames[key] = value.strip("\x00").strip()
     return frames
 
 
@@ -274,6 +281,38 @@ def _frames_title(frames: dict[str, str] | None) -> str | None:
     if not artist or artist.casefold() == title.casefold():
         return title
     return f"{artist} - {title}"
+
+
+def ad_marker(head: bytes | None, extinf_line: str) -> tuple[str, float] | None:
+    """
+    Return the start and length in seconds of the ad a segment marks, None when it is no ad.
+
+    A Triton tag (`TXXX cue_type` = `ad`) gives the start in `cue_time_start` and the length in
+    `TLEN`; a jpbg `#EXTINF` has `comment="<id>-<unix start>-<seconds>"` with an ad id. A length
+    that is unknown is 0.0; an ad without a start is left out, as the address would restart it.
+
+    :param head: The first bytes of the segment, None when they were not read.
+    :param extinf_line: The `#EXTINF` line of the segment.
+    """
+    frames = _head_frames(head) if head else None
+    if frames and frames.get("cue_type") == "ad":
+        start = frames.get("cue_time_start")
+        if not start:
+            return None
+        try:
+            millis = int(frames.get("TLEN", ""))
+        except ValueError:
+            millis = 0
+        return start, millis / 1000 if 0 < millis <= _MAX_AD_MS else 0.0
+    found = _COMMENT.search(extinf_line)
+    parts = found.group(1).rsplit("-", 2) if found else []
+    if len(parts) != 3 or not parts[0].startswith(_AD_IDS) or not parts[1]:
+        return None
+    try:
+        seconds = float(parts[2])
+    except ValueError:
+        return None
+    return parts[1], seconds if math.isfinite(seconds) and seconds > 0 else 0.0
 
 
 def segment_title(segment: Segment, head: bytes | None = None) -> str | None:

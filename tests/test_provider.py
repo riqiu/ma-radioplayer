@@ -27,7 +27,7 @@ from music_assistant.controllers.streams.constants import (
 )
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.music_provider import MusicProvider
-from radioplayer import STREAM_METADATA_UPDATE_INTERVAL, SYNC_METADATA_UPDATE_INTERVAL
+from radioplayer import STREAM_METADATA_UPDATE_INTERVAL, SYNC_METADATA_UPDATE_INTERVAL, ad_text
 from tests import DOMAIN, live
 
 STATIONS = [
@@ -1431,3 +1431,114 @@ async def test_hls_segment_handed_over_once_after_a_failed_head(
     await provider._update_stream_metadata(details, 10)  # noqa: SLF001
     assert handed == ["Band - Song One"]
     assert session().hls_last_segment == url
+
+
+def _ads(start: str, *, count: int = 3) -> str:
+    """Return a jpbg media playlist whose segments all mark one ad of 15.4 seconds."""
+    lines = ["#EXTM3U\n#EXT-X-TARGETDURATION:10"]
+    lines += [
+        f'#EXTINF:10,comment="COMinsert1-{start}-15.4"\nad-{start}-{n}.aac' for n in range(count)
+    ]
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize(
+    ("locale", "word"),
+    [
+        ("nl_BE", "Reclame"),
+        ("fr_FR", "Publicité"),
+        ("de-DE", "Werbung"),
+        ("pt_PT", "Advertisement"),
+        ("en_US", "Advertisement"),
+        ("", "Advertisement"),
+        (None, "Advertisement"),
+    ],
+)
+def test_ad_text(locale: str | None, word: str) -> None:
+    """The word for an ad follows the language of the server's locale."""
+    assert ad_text(locale) == word
+
+
+async def test_hls_ads_in_a_row_are_each_handed_over(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two ads of one length with other starts are two titles; one ad over its segments is one."""
+    provider, details, session, playlists, handed = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    prefix = sys.modules[f"{type(provider).__module__}.sync"].AD_TITLE_PREFIX
+    playlists.answers[MEDIA] = _ads("1000.5")
+    await update(details, 0)
+    # the same ad on the next segment is no new title
+    playlists.answers[MEDIA] = _ads("1000.5", count=4)
+    _due(session())
+    await update(details, 10)
+    playlists.answers[MEDIA] = _ads("1016.5")
+    _due(session())
+    await update(details, 20)
+    assert handed == [f"{prefix}1000.5:15", f"{prefix}1016.5:15"]
+    assert session().hls_titles
+
+
+async def test_ad_in_the_feed_down_fallback(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the feed is down an ad shows as the word for it, never as the sentinel."""
+    provider, details, session, _, _ = await _hls_setup(mass, monkeypatch)
+    update = provider._update_stream_metadata  # noqa: SLF001
+    sync_mod = sys.modules[f"{type(provider).__module__}.sync"]
+    monkeypatch.setattr(sync_mod, "HAS_HEARD_TITLES", True)
+    await update(details, 0)
+    word = sys.modules[type(provider).__module__].ad_text(mass.metadata.locale)
+    title = sync_mod.ad_title("1000.5", 15)
+    details.data[STREAMDETAILS_INBAND_TITLE_KEY] = title
+    session().hls_next_fetch = float("inf")
+    await update(details, 5)
+    assert details.stream_metadata is not None
+    assert (details.stream_metadata.title, details.stream_metadata.artist) == (word, None)
+    # once the ad is over the sentinel is shown nowhere
+    old = session().flips[-1]
+    session().flips[:] = [sync_mod.Flip(old.title, old.time - 200, ad_seconds=old.ad_seconds)]
+    await update(details, 6)
+    assert details.stream_metadata is None
+
+
+async def test_ad_screen_uses_the_logo_and_no_cover_search(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ad shows the word and the feed's logo; the cover of a song is never searched for it."""
+    provider, details, session, _, _ = await _hls_setup(mass, monkeypatch)
+    sync_mod = sys.modules[f"{type(provider).__module__}.sync"]
+    monkeypatch.setattr(sync_mod, "HAS_HEARD_TITLES", True)
+    looked_up: list[str] = []
+
+    async def artwork(streamdetails: Any) -> None:
+        looked_up.append(streamdetails.stream_metadata.title)
+
+    mass.metadata.update_radio_stream_artwork = artwork  # type: ignore[method-assign]
+    logo = "https://logo.example/station.png"
+    feed = {
+        "results": {"now": {"name": "Station", "imageUrl": logo, "song": False}},
+        "pollNext": 6000,
+    }
+
+    async def events(*_ids: str) -> dict[str, Any] | None:
+        return feed
+
+    provider._events = events  # noqa: SLF001
+    provider.heads.answers = {}
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    flip_time = time.time()
+    session().flips.append(sync_mod.Flip(sync_mod.ad_title("1", 20), flip_time, ad_seconds=20.0))
+    session().hls_next_fetch = float("inf")
+    await provider._update_stream_metadata(details, 5)  # noqa: SLF001
+    shown = details.stream_metadata
+    assert shown is not None
+    assert (shown.artist, shown.image_url) == (None, logo)
+    assert looked_up == []
+    # a cover of a song is no logo
+    feed["results"]["now"]["imageUrl"] = "https://x.example/coverArt/abc.jpg"  # type: ignore[index]
+    provider._feeds.clear()  # noqa: SLF001
+    session().last_metadata = None
+    await provider._update_stream_metadata(details, 6)  # noqa: SLF001
+    assert details.stream_metadata is not None
+    assert details.stream_metadata.image_url is None
