@@ -134,6 +134,6 @@ mark-parentheses = false
 known-first-party = ["music_assistant"]
 
 [tool.codespell]
-skip = "uv.lock,LICENSE,*/translations/*,*/feeds/*"
+skip = "uv.lock,LICENSE,*/translations/*,*/feeds/*,*/hls/*"
 # song titles in the tests
 ignore-words-list = "beggin,whats"

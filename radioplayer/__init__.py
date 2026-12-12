@@ -49,10 +49,12 @@ from music_assistant.controllers.streams.constants import (
     STREAMDETAILS_INBAND_TITLE_HANDOFF_KEY,
     STREAMDETAILS_INBAND_TITLE_KEY,
 )
+from music_assistant.helpers.audio import HTTP_HEADERS
 from music_assistant.helpers.datetime import host_timezone_name
 from music_assistant.helpers.throttle_retry import Throttler
 from music_assistant.models.music_provider import MusicProvider
 
+from . import hls, sync
 from .helpers import (
     COUNTRIES,
     LANGUAGES,
@@ -510,6 +512,7 @@ class RadioplayerProvider(MusicProvider):
                 return
             session.busy = True
         try:
+            await self._read_hls_title(streamdetails, session)
             events = await self._events(*ids)
             if events is None:
                 # the feed can't be reached: the title in the stream is all there is
@@ -522,6 +525,70 @@ class RadioplayerProvider(MusicProvider):
             await self._show(streamdetails, session, metadata)
         finally:
             session.busy = False
+
+    async def _read_hls_title(self, streamdetails: StreamDetails, session: Session) -> None:
+        """
+        Hand the server the title of the HLS segment it reads now, where it has none to read.
+
+        The server reads titles of HLS radio only for a stream without a provider callback.
+        One media playlist is read per target duration; a failure only logs.
+        """
+        if not is_hls(streamdetails):
+            session.clear_hls()
+            return
+        if session.hls_source != str(streamdetails.path):
+            session.clear_hls(str(streamdetails.path))
+        now = time.monotonic()
+        if now < session.hls_next_fetch:
+            return
+        # before the await, so that a second call does not read it again
+        session.hls_next_fetch = now + (session.hls_target or hls.DEFAULT_TARGET_SECONDS)
+        try:
+            title = await self._hls_title(streamdetails, session)
+        except Exception as err:  # noqa: BLE001
+            session.hls_errors += 1
+            if isinstance(err, aiohttp.ClientResponseError) and err.status in (403, 404, 410):
+                # the address carries a token that expired: resolve it again
+                session.hls_media_url = None
+            if session.hls_errors >= 3:
+                session.hls_next_fetch = now + FEED_RETRY_SECONDS
+            self.logger.debug("HLS title of %s not read: %r", streamdetails.item_id, err)
+            return
+        session.hls_errors = 0
+        if title is None or title == session.hls_title:
+            return
+        session.hls_title = title
+        if sync.record_inband_title is not None:
+            sync.record_inband_title(streamdetails, title)
+        else:
+            # servers before heard titles take the title when it is read
+            if streamdetails.data is None:
+                streamdetails.data = {}
+            streamdetails.data[STREAMDETAILS_INBAND_TITLE_KEY] = title
+
+    async def _hls_title(self, streamdetails: StreamDetails, session: Session) -> str | None:
+        """Return the title of the segment the server reads now, from the media playlist."""
+        text, url = await self._get_text(session.hls_media_url or str(streamdetails.path))
+        if session.hls_media_url is None:
+            if media := hls.media_playlist_url(text, url):
+                session.hls_media_url = media
+                text, url = await self._get_text(media)
+            else:
+                session.hls_media_url = url
+        playlist = hls.parse_playlist(text, url)
+        session.hls_target = playlist.target_duration
+        start = (streamdetails.data or {}).get(sync.HLS_START_KEY)
+        behind = hls.behind_seconds(start, playlist.target_duration)
+        segment = hls.read_point(playlist.segments, behind)
+        return hls.segment_title(segment) if segment else None
+
+    async def _get_text(self, url: str) -> tuple[str, str]:
+        """Return the text of a playlist and its address after redirects."""
+        async with self.mass.http_session_no_ssl.get(
+            url, headers=HTTP_HEADERS, timeout=aiohttp.ClientTimeout(total=5)
+        ) as response:
+            response.raise_for_status()
+            return await response.text(errors="replace"), str(response.real_url)
 
     async def _show(
         self, streamdetails: StreamDetails, session: Session, metadata: StreamMetadata | None

@@ -27,6 +27,8 @@ the programme.
   logo, and no artist.
 - **When the feed can't be reached:** the title the stream carries, as for any other radio
   station, until the feed answers again.
+  On an HLS station that is the title its playlist names (`#EXTINF`, as `Artist - Title`, or
+  `title=` and `artist=`).
 
 ## Recently played
 

@@ -40,11 +40,15 @@ try:
         INBAND_TITLE_MAX_LEAD_SECONDS,
         STREAMDETAILS_PENDING_INBAND_TITLES_KEY,
     )
+    from music_assistant.controllers.streams.inband_titles import (
+        record_inband_title as record_inband_title,  # noqa: PLC0414
+    )
 
     HAS_HEARD_TITLES = True
 except ImportError:
     # older servers hand over the title of the stream when it is read, not when it is heard
     HAS_HEARD_TITLES = False
+    record_inband_title = None
     STREAMDETAILS_PENDING_INBAND_TITLES_KEY = "pending_inband_stream_titles"
     INBAND_TITLE_MAX_LEAD_SECONDS = 60
 # the key the server keeps the HLS start in; servers without it have the same key name
@@ -145,6 +149,27 @@ class Session:
     snapshot: dict[str, float] = field(default_factory=dict)
     # what the last callback made from the feed, to see whether it changed
     last_metadata: StreamMetadata | None = None
+    # the HLS title reader: the stream address its state belongs to, the media playlist, when the
+    # next one is due (monotonic), failures in a row, the target duration and the last title read
+    hls_source: str | None = None
+    hls_media_url: str | None = None
+    hls_next_fetch: float = 0.0
+    hls_errors: int = 0
+    hls_target: float | None = None
+    hls_title: str | None = None
+
+    def clear_hls(self, source: str | None = None) -> None:
+        """
+        Forget what the HLS title reader knows, as the stream changed.
+
+        :param source: The stream address the reader starts on.
+        """
+        self.hls_source = source
+        self.hls_media_url = None
+        self.hls_next_fetch = 0.0
+        self.hls_errors = 0
+        self.hls_target = None
+        self.hls_title = None
 
     @classmethod
     def start(cls, data: dict[str, Any] | None) -> Session:
