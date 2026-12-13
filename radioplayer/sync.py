@@ -8,10 +8,10 @@ module decides which song to show, from three paths:
 1. The server hands over the title in the stream at the moment the listener hears it (a
    flip). When such a title names a song of the feed, the station is proven: that song is
    shown from the flip on, with a progress bar that starts at the flip.
-2. A stream of HLS without titles in its stream has none to wait for: the song of the feed
-   that was playing some seconds ago is shown, from the start the server's player has behind
-   the live edge. HLS with titles (the provider reads them) takes path 1; its bar only
-   shows on short segments.
+2. A stream of HLS always takes the clock: the song of the feed that was playing some seconds
+   ago is shown, from the start the server's player has behind the live edge. Its stream titles
+   (the provider reads them) never name a song here, as they run too far behind to be trusted;
+   they only serve the feed-down fallback and the ad screen.
 3. Anything else shows the song of the feed that was playing 20 seconds ago, and becomes
    path 1 as soon as a flip names a song.
 
@@ -65,8 +65,6 @@ DEFAULT_DELAY_SECONDS: Final[int] = 20
 HLS_START_SECONDS: Final[int] = 23
 # the live edge of an HLS stream is itself behind the feed; measured on the VRT streams
 HLS_EDGE_SECONDS: Final[int] = 24
-# a flip of an HLS stream gets a progress bar only when its segments last at most this long
-HLS_BAR_MAX_TARGET: Final[int] = 6
 # a flip names a song that started this long before it: any less is the feed running late
 # on its own clock, any more is a title the station sent long after the song began
 MIN_FLIP_AGE_SECONDS: Final[int] = 3
@@ -138,8 +136,6 @@ class Flip:
     time: float
     # the first title of a stream is the song that was playing when it opened, not a start
     first: bool = False
-    # whether the song it names gets a progress bar: not on an HLS stream of long segments
-    bar: bool = True
     # the seconds an ad lasts (0.0 when unknown); None for a title that is no ad
     ad_seconds: float | None = None
 
@@ -188,7 +184,6 @@ class Session:
     hls_title: str | None = None
     # the segment whose head was read last, and whether a title was handed over this stream
     hls_last_segment: str | None = None
-    hls_titles: bool = False
     # the segment whose title was handed over last
     hls_handed: str | None = None
 
@@ -205,7 +200,6 @@ class Session:
         self.hls_target = None
         self.hls_title = None
         self.hls_last_segment = None
-        self.hls_titles = False
         self.hls_handed = None
 
     @classmethod
@@ -231,7 +225,7 @@ class Session:
             elapsed < TUNE_IN_SECONDS / 2 and self.last_elapsed >= RESTART_DROP_SECONDS
         )
 
-    def observe(  # noqa: PLR0913 - the inputs of one title
+    def observe(
         self,
         data: dict[str, Any],
         elapsed: float,
@@ -239,7 +233,6 @@ class Session:
         mono: float,
         *,
         record: bool = True,
-        bar: bool = True,
     ) -> None:
         """
         Record a flip when the server hands over a new title, before anything else runs.
@@ -248,8 +241,7 @@ class Session:
         :param elapsed: The seconds the listener has heard, as the server gives them.
         :param now: The time of this callback, in seconds since the epoch.
         :param mono: The monotonic clock, as the server dates the titles it read.
-        :param record: False for an HLS stream without titles: nothing is taken as a flip.
-        :param bar: False for an HLS stream of long segments: its flips start no progress bar.
+        :param record: False for an HLS stream: only an ad title is taken as a flip.
         """
         title = data.get(STREAMDETAILS_INBAND_TITLE_KEY)
         title = title if isinstance(title, str) and title else None
@@ -261,8 +253,9 @@ class Session:
             # wait for a position that never came is no flip of a song
             read = self.snapshot.get(title)
             heard = read is not None and mono - read < INBAND_TITLE_MAX_LEAD_SECONDS - 5
-            if record and (first or heard):
-                self.flips.append(Flip(title, now, first, bar, ad_of(title)))
+            ad = ad_of(title)
+            if (record or ad is not None) and (first or heard):
+                self.flips.append(Flip(title, now, first, ad))
                 self.opened = True
         if title is not None:
             self.last_inband = title
@@ -422,7 +415,7 @@ def _flip_held(songs: list[Item], flips: Sequence[Flip], held: Held | None) -> H
             until = min(until, item.stop + TUNE_IN_RELEASE_SECONDS)
         until += HOLD_EXTRA_SECONDS
         # the first title of a stream is not the start of its song: no progress bar
-        heard = None if flip.first or not flip.bar else flip.time
+        heard = None if flip.first else flip.time
         held = Held(item, heard, until, icy=True, flip_time=flip.time)
     return held
 
@@ -484,7 +477,7 @@ def enabled() -> bool:
 
 def is_hls(streamdetails: StreamDetails) -> bool:
     """
-    Return whether a stream is HLS: without titles in its stream it has none to wait for.
+    Return whether a stream is HLS: it follows the feed with a fixed delay, not its titles.
 
     :param streamdetails: The stream details of the playing station.
     """
