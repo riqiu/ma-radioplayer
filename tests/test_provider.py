@@ -1322,7 +1322,6 @@ async def test_hls_segment_head_read_once_per_segment(
         await update(details, 5)
     assert len(heads.reads) == 1
     assert session().hls_last_segment == "https://hls.example/live/New-1.aac"
-    assert session().hls_titles is True
     # the playlist moves on
     playlists.answers[MEDIA] = _segments_of(["Old", "New", "Next"], 4)
     _due(session())
@@ -1343,7 +1342,6 @@ async def test_hls_ad_segment_gives_no_title(
     details.data[sync_module(provider).HLS_START_KEY] = 12
     await provider._update_stream_metadata(details, 0)  # noqa: SLF001
     assert handed == []
-    assert session().hls_titles is False
     assert session().hls_last_segment == "https://hls.example/live/ad.aac"
 
 
@@ -1370,38 +1368,62 @@ def sync_module(provider: Any) -> Any:
     return sys.modules[f"{type(provider).__module__}.sync"]
 
 
-@pytest.mark.parametrize(
-    ("titles", "target", "flips", "bar"),
-    [(False, 10, 0, None), (True, 10, 2, False), (True, 4, 2, True)],
-)
-async def test_hls_heard_title_is_a_flip_only_with_titles(  # noqa: PLR0913
-    mass: MusicAssistant,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    titles: bool,
-    target: float,
-    flips: int,
-    bar: bool | None,
-) -> None:
-    """A heard title of an HLS stream is a flip once titles were handed over; the bar follows."""
+async def _hls_heard(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch, title: str, now: float
+) -> tuple[Any, Any, Any]:
+    """Return the setup of an HLS stream whose server just handed over a heard title."""
     provider, details, session, _, _ = await _hls_setup(mass, monkeypatch)
-    update = provider._update_stream_metadata  # noqa: SLF001
     sync_mod = sync_module(provider)
     monkeypatch.setattr(sync_mod, "HAS_HEARD_TITLES", True)
+    monkeypatch.setattr("radioplayer.time.time", lambda: now)
+    feed = {
+        "results": {
+            "previous": [_song(900, "Old Song", "OLD", 1060)],
+            "now": _song(1060, "Arme Joe", "NOORDKAAP", 1250),
+        },
+        "pollNext": 6000,
+    }
+
+    async def events(*_ids: str) -> dict[str, Any] | None:
+        return feed
+
+    provider._events = events  # noqa: SLF001
+    update = provider._update_stream_metadata  # noqa: SLF001
     await update(details, 0)
-    session().hls_titles = titles
-    session().hls_target = target
     session().hls_next_fetch = float("inf")
     details.data[STREAMDETAILS_INBAND_TITLE_KEY] = "A - One"
     await update(details, 1)
-    details.data[sync_mod.PENDING_TITLES_KEY] = [(30, time.monotonic(), "B - Two")]
+    details.data[sync_mod.PENDING_TITLES_KEY] = [(30, time.monotonic(), title)]
     await update(details, 20)
-    details.data[STREAMDETAILS_INBAND_TITLE_KEY] = "B - Two"
+    details.data[STREAMDETAILS_INBAND_TITLE_KEY] = title
     details.data[sync_mod.PENDING_TITLES_KEY] = []
     await update(details, 30)
-    assert len(session().flips) == flips
-    if bar is not None:
-        assert session().flips[-1].bar is bar
+    return sync_mod, details, session
+
+
+async def test_hls_heard_song_title_gives_no_flip(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A song title of an HLS stream is no flip: the clock shows the feed song, without a bar."""
+    _, details, session = await _hls_heard(mass, monkeypatch, "NOORDKAAP - Arme Joe", 1100.0)
+    assert session().flips == []
+    shown = details.stream_metadata
+    assert shown is not None
+    assert (shown.title, shown.duration, shown.elapsed_time) == ("Old Song", None, None)
+
+
+async def test_hls_ad_title_is_still_a_flip(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ad title of an HLS stream is a flip, and the ad screen shows for it."""
+    title = "\u2063radioplayer-ad:1090:20"
+    _, details, session = await _hls_heard(mass, monkeypatch, title, 1100.0)
+    assert [(f.title, f.ad_seconds) for f in session().flips] == [(title, 20.0)]
+    assert session().held is not None
+    assert session().held.ad
+    shown = details.stream_metadata
+    assert shown is not None
+    assert shown.title == ad_text(None)
 
 
 async def test_hls_head_rate_limit_backs_off(
@@ -1477,7 +1499,6 @@ async def test_hls_ads_in_a_row_are_each_handed_over(
     _due(session())
     await update(details, 20)
     assert handed == [f"{prefix}1000.5:15", f"{prefix}1016.5:15"]
-    assert session().hls_titles
 
 
 async def test_ad_in_the_feed_down_fallback(

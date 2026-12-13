@@ -80,7 +80,7 @@ from .helpers import (
     station_prefix,
     timed_item,
 )
-from .sync import HLS_BAR_MAX_TARGET, Session, delay_of, enabled, is_hls, metadata_of, shown_item
+from .sync import Session, delay_of, enabled, is_hls, metadata_of, shown_item
 
 try:
     from music_assistant.helpers.aiohttp_client import encoded_request_url
@@ -529,8 +529,7 @@ class RadioplayerProvider(MusicProvider):
                 elapsed_time,
                 now,
                 time.monotonic(),
-                record=not is_hls(streamdetails) or session.hls_titles,
-                bar=not is_hls(streamdetails) or (session.hls_target or 99) <= HLS_BAR_MAX_TARGET,
+                record=not is_hls(streamdetails),
             )
             # a call that comes while the last still looks for a cover adds nothing
             if session.busy:
@@ -598,7 +597,6 @@ class RadioplayerProvider(MusicProvider):
         session.hls_handed = read_url
         try:
             self._hand_over(streamdetails, title)
-            session.hls_titles = True
         except Exception as err:  # noqa: BLE001
             self.logger.debug("HLS title of %s not handed over: %r", streamdetails.item_id, err)
 
