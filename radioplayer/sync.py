@@ -11,7 +11,7 @@ module decides which song to show, from three paths:
 2. A stream of HLS always takes the clock: the song of the feed that was playing some seconds
    ago is shown, from the start the server's player has behind the live edge. Its stream titles
    (the provider reads them) never name a song here, as they run too far behind to be trusted;
-   they only serve the feed-down fallback and the ad screen.
+   they only serve the feed-down fallback.
 3. Anything else shows the song of the feed that was playing 20 seconds ago, and becomes
    path 1 as soon as a flip names a song.
 
@@ -108,24 +108,6 @@ STOPWORDS: Final[frozenset[str]] = frozenset(
 MIN_ARTIST_WORD: Final[int] = 3
 # the songs of the feed kept per stream
 TIMELINE_SIZE: Final[int] = 10
-# the title the provider hands over for an ad the stream marks: this, the start, a colon, the seconds;
-# the character is INVISIBLE SEPARATOR, so it never names a song and is never shown
-AD_TITLE_PREFIX: Final[str] = "\u2063radioplayer-ad:"
-
-
-def ad_title(start: str, seconds: float) -> str:
-    """Return the title that stands for an ad; the start keeps two ads of one length apart."""
-    return f"{AD_TITLE_PREFIX}{start}:{round(seconds)}"
-
-
-def ad_of(title: str | None) -> float | None:
-    """Return the seconds an ad title lasts (0.0 when unknown), None when it is no ad title."""
-    if not title or not title.startswith(AD_TITLE_PREFIX):
-        return None
-    try:
-        return max(float(title.rpartition(":")[2]), 0.0)
-    except ValueError:
-        return 0.0
 
 
 @dataclass(frozen=True)
@@ -136,8 +118,6 @@ class Flip:
     time: float
     # the first title of a stream is the song that was playing when it opened, not a start
     first: bool = False
-    # the seconds an ad lasts (0.0 when unknown); None for a title that is no ad
-    ad_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -152,9 +132,6 @@ class Held:
     icy: bool = False
     text: str | None = None
     flip_time: float = 0.0
-    # an ad is shown; `prev` is the song shown before it, so it is not shown again after it
-    ad: bool = False
-    prev: Item | None = None
 
 
 @dataclass
@@ -241,7 +218,7 @@ class Session:
         :param elapsed: The seconds the listener has heard, as the server gives them.
         :param now: The time of this callback, in seconds since the epoch.
         :param mono: The monotonic clock, as the server dates the titles it read.
-        :param record: False for an HLS stream: only an ad title is taken as a flip.
+        :param record: False for an HLS stream: no title is taken as a flip.
         """
         title = data.get(STREAMDETAILS_INBAND_TITLE_KEY)
         title = title if isinstance(title, str) and title else None
@@ -253,9 +230,8 @@ class Session:
             # wait for a position that never came is no flip of a song
             read = self.snapshot.get(title)
             heard = read is not None and mono - read < INBAND_TITLE_MAX_LEAD_SECONDS - 5
-            ad = ad_of(title)
-            if (record or ad is not None) and (first or heard):
-                self.flips.append(Flip(title, now, first, ad))
+            if record and (first or heard):
+                self.flips.append(Flip(title, now, first))
                 self.opened = True
         if title is not None:
             self.last_inband = title
@@ -314,9 +290,7 @@ def names_item(item: Item, text: str) -> bool:
 
 
 def _match(timeline: Sequence[Item], flip: Flip) -> Item | None:
-    """Return the song a flip names: the latest that started shortly before it; an ad names none."""
-    if flip.ad_seconds is not None:
-        return None
+    """Return the song a flip names: the latest that started shortly before it."""
     found = [
         item
         for item in timeline
@@ -353,37 +327,12 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
     :param proven: Whether a flip named a song of this stream before.
     """
     songs = list(timeline)
-    if ad := _ad_held(songs, flips, held, now):
-        return ad
-    if held and held.ad:
-        # the ad is over: go on from the song before it, which is never shown again
-        held = Held(held.prev, None, 0.0, icy=True, flip_time=held.flip_time)
     held = _flip_held(songs, flips, held)
     if held and held.icy and now <= held.until:
         return held
     if proven and (text := _text_held(songs, flips, held, now)):
         return text
     return _clock_held(songs, held, now, now - delay)
-
-
-def _ad_held(
-    songs: list[Item], flips: Sequence[Flip], held: Held | None, now: float
-) -> Held | None:
-    """
-    Return the ad that is heard now, None when there is none.
-
-    An ad shows for its length plus a margin; a later title that names a song of the feed ends it.
-    A station name or unknown title inside the window does not, nor does a title that is no ad.
-    """
-    # the newest ad only: once it is over, an older ad of unknown length does not come back
-    ad = next((f for f in reversed(flips) if f.ad_seconds is not None), None)
-    if ad is None or now >= ad.time + (ad.ad_seconds or TEXT_SECONDS) + HOLD_EXTRA_SECONDS:
-        return None
-    if any(f.time > ad.time and _match(songs, f) for f in flips):
-        return None
-    prev = held.prev if held and held.ad else (held.item if held else None)
-    until = ad.time + (ad.ad_seconds or TEXT_SECONDS) + HOLD_EXTRA_SECONDS
-    return Held(None, None, until, icy=True, ad=True, flip_time=ad.time, prev=prev)
 
 
 def _steps_back(held: Held | None, item: Item) -> bool:
@@ -424,11 +373,7 @@ def _text_held(
     songs: list[Item], flips: Sequence[Flip], held: Held | None, now: float
 ) -> Held | None:
     """Return the newest title that names no song, as text; None when there is none to show."""
-    fresh = [
-        f
-        for f in flips
-        if f.time > (held.flip_time if held else 0) and not f.first and f.ad_seconds is None
-    ]
+    fresh = [f for f in flips if f.time > (held.flip_time if held else 0) and not f.first]
     if not fresh or now - fresh[-1].time >= TEXT_SECONDS or _match(songs, fresh[-1]):
         return None
     until = fresh[-1].time + TEXT_SECONDS
@@ -451,16 +396,13 @@ def _clock_held(songs: list[Item], held: Held | None, now: float, behind: float)
     return Held(item, None, item.stop, flip_time=now)
 
 
-def metadata_of(held: Held, now: float, ad: StreamMetadata | None = None) -> StreamMetadata | None:
+def metadata_of(held: Held, now: float) -> StreamMetadata | None:
     """
     Return the stream metadata of what is shown.
 
     :param held: What to show.
     :param now: The current time, in seconds since the epoch.
-    :param ad: What an ad shows, made by the provider.
     """
-    if held.ad:
-        return ad
     if held.item is None:
         return helpers.split_stream_title(held.text or "")
     item = held.item

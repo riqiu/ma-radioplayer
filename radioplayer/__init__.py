@@ -58,7 +58,6 @@ from music_assistant.models.music_provider import MusicProvider
 from . import hls, sync
 from .helpers import (
     COUNTRIES,
-    COVER_PATH,
     LANGUAGES,
     Station,
     copy_song_times,
@@ -539,17 +538,12 @@ class RadioplayerProvider(MusicProvider):
         try:
             await self._read_hls_title(streamdetails, session)
             events = await self._events(*ids)
-            ad = _ad_metadata(self.mass.metadata.locale, events)
             if events is None or feed_is_empty(events):
                 # the feed can't be reached or names nothing: the title in the stream is all there is
                 data = streamdetails.data or {}
-                title = str(data.get(STREAMDETAILS_INBAND_TITLE_KEY) or "")
-                if sync.ad_of(title) is not None:
-                    metadata = ad if _ad_running(session, now) else None
-                else:
-                    metadata = split_stream_title(title)
+                metadata = split_stream_title(str(data.get(STREAMDETAILS_INBAND_TITLE_KEY) or ""))
             elif heard:
-                metadata = _heard_song(streamdetails, session, events, now, ad)
+                metadata = _heard_song(streamdetails, session, events, now)
             else:
                 metadata = parse_now_playing(events, now)
             await self._show(streamdetails, session, metadata)
@@ -658,9 +652,9 @@ class RadioplayerProvider(MusicProvider):
                 raise  # the back-off of a failed read applies
             # the playlist's own title still names a song; the head is retried next time
             self.logger.debug("HLS segment head of %s not read: %r", streamdetails.item_id, err)
-            title = _segment_title(segment, None)
+            title = hls.segment_title(segment)
             return title, media_url, playlist.target_duration, last, segment.url
-        title = _segment_title(segment, head)
+        title = hls.segment_title(segment, head)
         return title, media_url, playlist.target_duration, segment.url, segment.url
 
     async def _get_head(self, url: str) -> bytes:
@@ -871,58 +865,8 @@ def _catalog_id(item_id: str) -> tuple[str, str]:
     return ids
 
 
-# the word for an advertisement by the language part of the server's locale
-AD_TEXTS: Final[dict[str, str]] = {
-    "nl": "Reclame",
-    "fr": "Publicité",
-    "de": "Werbung",
-    "es": "Publicidad",
-    "it": "Pubblicità",
-    "da": "Reklame",
-    "nb": "Reklame",
-    "nn": "Reklame",
-    "no": "Reklame",
-    "fi": "Mainos",
-    "sv": "Reklam",
-}
-
-
-def ad_text(locale: str | None) -> str:
-    """Return the word for an advertisement in the language of a locale such as `nl_BE`."""
-    language = (locale or "").replace("-", "_").partition("_")[0].lower()
-    return AD_TEXTS.get(language, "Advertisement")
-
-
-def _ad_metadata(locale: str | None, events: dict[str, Any] | None) -> StreamMetadata:
-    """Return what an ad shows: the word for it and the station's logo when the feed has one."""
-    results = events.get("results") if events else None
-    current = results.get("now") if isinstance(results, dict) else None
-    image = current.get("imageUrl") if isinstance(current, dict) else None
-    logo = image if isinstance(image, str) and image and COVER_PATH not in image else None
-    return StreamMetadata(title=ad_text(locale), image_url=logo)
-
-
-def _ad_running(session: Session, now: float) -> bool:
-    """Return whether the newest ad flip is still heard, for a feed that can't be reached."""
-    ads = [f for f in session.flips if f.ad_seconds is not None]
-    return bool(ads) and now < ads[-1].time + (ads[-1].ad_seconds or sync.TEXT_SECONDS) + (
-        sync.HOLD_EXTRA_SECONDS
-    )
-
-
-def _segment_title(segment: hls.Segment, head: bytes | None) -> str | None:
-    """Return what a segment hands over: the stand-in title of an ad it marks, else its title."""
-    if marker := hls.ad_marker(head, segment.extinf):
-        return sync.ad_title(*marker)
-    return hls.segment_title(segment, head)
-
-
 def _heard_song(
-    streamdetails: StreamDetails,
-    session: Session,
-    events: dict[str, Any],
-    now: float,
-    ad: StreamMetadata,
+    streamdetails: StreamDetails, session: Session, events: dict[str, Any], now: float
 ) -> StreamMetadata | None:
     """Return the metadata of the song that is heard now, when the feed is ahead of the stream."""
     session.add_feed(events, now)
@@ -938,7 +882,7 @@ def _heard_song(
     if held:
         session.held = held
         session.proven = session.proven or (held.icy and held.item is not None)
-        return metadata_of(held, now, ad)
+        return metadata_of(held, now)
     # no song to show: the item of the feed that is no song, or else the station itself;
     # a song the feed lists without times can't be placed, so it is shown as before
     untimed = not isinstance(results, dict) or timed_item(results.get("now")) is None
