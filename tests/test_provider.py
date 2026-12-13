@@ -1056,6 +1056,25 @@ async def test_hls_title_shown_when_the_feed_is_down(
     assert session().hls_media_url == MEDIA
 
 
+async def test_stream_title_shown_when_the_feed_names_nothing(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A feed that answers with only the station, or nothing, falls back to the stream title."""
+    provider, details, _, _, _ = await _hls_setup(mass, monkeypatch)
+    monkeypatch.setattr(
+        sys.modules[f"{type(provider).__module__}.sync"], "record_inband_title", None
+    )
+
+    async def empty(*_ids: str) -> dict[str, Any] | None:
+        now = {"type": "SI", "serviceName": "Willy", "name": "", "artistName": ""}
+        return {"results": {"previous": [], "now": now, "next": []}, "pollNext": 6000}
+
+    provider._events = empty  # noqa: SLF001
+    await provider._update_stream_metadata(details, 0)  # noqa: SLF001
+    assert details.stream_metadata is not None
+    assert (details.stream_metadata.artist, details.stream_metadata.title) == ("Band", "Song One")
+
+
 async def test_hls_title_handed_over_once_per_title(
     mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:

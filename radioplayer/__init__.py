@@ -63,6 +63,7 @@ from .helpers import (
     Station,
     copy_song_times,
     default_countries,
+    feed_is_empty,
     parse_history,
     parse_item_id,
     parse_json,
@@ -539,8 +540,8 @@ class RadioplayerProvider(MusicProvider):
             await self._read_hls_title(streamdetails, session)
             events = await self._events(*ids)
             ad = _ad_metadata(self.mass.metadata.locale, events)
-            if events is None:
-                # the feed can't be reached: the title in the stream is all there is
+            if events is None or feed_is_empty(events):
+                # the feed can't be reached or names nothing: the title in the stream is all there is
                 data = streamdetails.data or {}
                 title = str(data.get(STREAMDETAILS_INBAND_TITLE_KEY) or "")
                 if sync.ad_of(title) is not None:

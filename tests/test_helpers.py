@@ -14,6 +14,7 @@ from radioplayer.helpers import (
     STALE_AFTER_SECONDS,
     copy_song_times,
     default_countries,
+    feed_is_empty,
     parse_history,
     parse_item_id,
     parse_json,
@@ -42,6 +43,28 @@ def _events(now: dict[str, Any] | None, poll_next: Any = 6000) -> dict[str, Any]
     if now is not None:
         results["now"] = now
     return {"results": results, "total": 1, "pollNext": poll_next}
+
+
+def test_feed_is_empty() -> None:
+    """Only an answer without a song, programme or history names nothing."""
+    blank = {"type": "", "rpId": "", "serviceName": "", "name": "", "artistName": ""}
+    station = {
+        "type": "SI",
+        "rpId": "5010",
+        "serviceName": "De Tijdloze",
+        "name": "",
+        "artistName": "",
+    }
+    # an unknown id: every field empty; a station the feed lacks data on: only the station
+    assert feed_is_empty(_events(blank))
+    assert feed_is_empty(_events(station))
+    assert feed_is_empty({"results": {"now": station, "previous": [], "next": []}})
+    assert feed_is_empty(_events(None))
+    assert feed_is_empty({})
+    # a programme, a song, or songs before it: the feed has something to show
+    assert not feed_is_empty(_events({**station, "type": "PI", "name": "Ochtendshow"}))
+    assert not feed_is_empty(_events(_song()))
+    assert not feed_is_empty({"results": {"now": station, "previous": [_song()]}})
 
 
 def _song(image: str = COVER) -> dict[str, Any]:
