@@ -20,7 +20,7 @@ the programme.
   changes when the stream's own title says it has started. On a station whose stream titles
   name the songs of the feed, the player then also shows how far the song is and how long it
   lasts. HLS stations follow the feed with a fixed delay, without a progress bar; their stream
-  titles show only when the feed can't be reached. On other stations without usable titles the
+  titles show only when the feed has nothing (below). On other stations without usable titles the
   song follows the feed with a fixed delay too, as the exact moment is not known.
 - **Progress on Music Assistant 2.10:** the song changes when the feed lists it, and the
   player shows how far it is from the start and end the feed gives.
@@ -30,10 +30,11 @@ the programme.
   advertisement in your language, with no artist and no progress bar, for as long as the ad lasts.
   Known limit: an ad whose length the stream does not give holds the screen for up to 70 seconds,
   so a song the feed lists late can show behind it.
-- **When the feed can't be reached:** the title the stream carries, as for any other radio
-  station, until the feed answers again.
-  On an HLS station that is the title its playlist names (`#EXTINF`, as `Artist - Title`, or
-  `title=` and `artist=`).
+- **When the feed can't be reached or has nothing on the station** (no song, programme or
+  history): the title the stream carries, as for any other radio station, until the feed names
+  something again. On an HLS station that is the title in its segments (an ID3 tag) or its
+  playlist (`#EXTINF`, as `Artist - Title`, or `title=` and `artist=`); some stations rotate the
+  song with their own name there.
 
 ## Recently played
 

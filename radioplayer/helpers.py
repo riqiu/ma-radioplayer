@@ -563,6 +563,26 @@ def timed_items(events: Any) -> list[Item]:
     return [found[start] for start in sorted(found)]
 
 
+def feed_is_empty(events: Any) -> bool:
+    """
+    Return whether a feed answer names nothing: no song or programme now, none before or after.
+
+    The feed answers so for a station it lacks data on (only the station, or all fields empty
+    for an unknown id); the stream's own title is then all there is, as when it can't be reached.
+
+    :param events: The answer of the events feed.
+    """
+    results = events.get("results") if isinstance(events, dict) else None
+    if not isinstance(results, dict):
+        return True
+    current = results.get("now")
+    if isinstance(current, dict) and (
+        _text(current.get("name")) or _text(current.get("artistName"))
+    ):
+        return False
+    return not any(_values(results.get("previous"))) and not any(_values(results.get("next")))
+
+
 def parse_history(events: Any) -> list[tuple[str, str | None, str, str | None]]:
     """
     Return the songs a station played before the current one, newest first, each once.
