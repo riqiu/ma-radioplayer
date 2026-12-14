@@ -514,6 +514,77 @@ async def test_working_stream(mass: MusicAssistant, aiohttp_server: Any) -> None
     assert await pick([gone, str(server.make_url("/gone2"))]) == gone
 
 
+async def test_rate_limit(mass: MusicAssistant, aiohttp_server: Any) -> None:
+    """A 429 is a hiccup, never a station that is gone, and nothing is asked until the wait ends."""
+    asked: list[str] = []
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        asked.append(request.path)
+        if request.path == "/busy":
+            return web.Response(status=429, headers={"Retry-After": "300"})
+        return web.Response(status=404)
+
+    app = web.Application()
+    app.router.add_get("/{name}", handle)
+    server = await aiohttp_server(app)
+    provider = await _provider(mass)
+    fetch = provider._fetch  # type: ignore[attr-defined]  # noqa: SLF001
+    assert await fetch(str(server.make_url("/gone"))) is None
+    with pytest.raises(ProviderUnavailableError):
+        await fetch(str(server.make_url("/busy")))
+    wait = provider._wait_until - time.monotonic()  # type: ignore[attr-defined]  # noqa: SLF001
+    assert 250 < wait <= 300
+    with pytest.raises(ProviderUnavailableError):
+        await fetch(str(server.make_url("/gone")))
+    assert asked == ["/gone", "/busy"]
+
+
+async def test_feed_hiccup_keeps_the_last_answer(mass: MusicAssistant) -> None:
+    """A failed feed keeps its last answer a while, so the song does not flip to the stream title."""
+    provider = await _provider(mass)
+    ended = _feed(int(time.time()) - 400)
+    answers: list[Any] = [ended, "down", "down", ended, None]
+
+    async def fetch(_url: str, _params: dict[str, str] | None = None, **_: Any) -> Any:
+        if (answer := answers.pop(0)) == "down":
+            raise ProviderUnavailableError("down")
+        return answer
+
+    provider._fetch = fetch  # type: ignore[attr-defined]  # noqa: SLF001
+    events = provider._events  # type: ignore[attr-defined]  # noqa: SLF001
+    feeds = provider._feeds  # type: ignore[attr-defined]  # noqa: SLF001
+    kept = provider._kept  # type: ignore[attr-defined]  # noqa: SLF001
+    first = await events("056", "5067")
+    assert first is not None
+    _due, _answer, keep_until = feeds["056-5067"]
+    feeds["056-5067"] = (0.0, first, keep_until)
+    assert await events("056", "5067") is first
+    assert "056-5067" in kept
+
+    # its song ended while the feed fails: the stream title shows, not nothing
+    async def artwork(_streamdetails: Any) -> None:
+        return None
+
+    mass.metadata.update_radio_stream_artwork = artwork  # type: ignore[method-assign,assignment]
+    details = await provider.get_stream_details("056-5067", MediaType.RADIO)
+    details.data[STREAMDETAILS_INBAND_TITLE_KEY] = "NOORDKAAP - Ik hou van u"
+    feeds["056-5067"] = (time.monotonic() + 60, first, keep_until)
+    await provider._update_stream_metadata(details, 5)  # type: ignore[attr-defined]  # noqa: SLF001
+    assert details.stream_metadata is not None
+    assert details.stream_metadata.title == "Ik hou van u"
+
+    # kept too long: the stream title takes over
+    feeds["056-5067"] = (0.0, first, 0.0)
+    assert await events("056", "5067") is None
+    # an answer clears it, and a refusal (4xx) is never kept
+    feeds["056-5067"] = (0.0, None, 0.0)
+    assert await events("056", "5067") is ended
+    assert "056-5067" not in kept
+    _due, _answer, keep_until = feeds["056-5067"]
+    feeds["056-5067"] = (0.0, ended, keep_until)
+    assert await events("056", "5067") is None
+
+
 def _feed(start: int, title: str = "Arme Joe", cover: str | None = COVER) -> dict[str, Any]:
     """Return an answer of the feed with a song of 200 seconds."""
     return {

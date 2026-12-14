@@ -159,7 +159,7 @@ class Session:
     hls_errors: int = 0
     hls_target: float | None = None
     hls_title: str | None = None
-    # the segment whose head was read last, and whether a title was handed over this stream
+    # the segment whose head was read last
     hls_last_segment: str | None = None
     # the segment whose title was handed over last
     hls_handed: str | None = None
@@ -396,15 +396,16 @@ def _clock_held(songs: list[Item], held: Held | None, now: float, behind: float)
     return Held(item, None, item.stop, flip_time=now)
 
 
-def metadata_of(held: Held, now: float) -> StreamMetadata | None:
+def metadata_of(held: Held, now: float, station: str = "") -> StreamMetadata | None:
     """
     Return the stream metadata of what is shown.
 
     :param held: What to show.
     :param now: The current time, in seconds since the epoch.
+    :param station: The name of the station, never the artist of a title of the stream.
     """
     if held.item is None:
-        return helpers.split_stream_title(held.text or "")
+        return helpers.split_stream_title(held.text or "", station)
     item = held.item
     progress = None
     if held.heard is not None:
