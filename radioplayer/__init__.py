@@ -129,6 +129,9 @@ STREAM_CHECK_TIMEOUT: Final[aiohttp.ClientTimeout] = aiohttp.ClientTimeout(total
 SEARCH_CACHE_SECONDS: Final[int] = 24 * 3600
 # how long to leave the feed of a station alone after it failed
 FEED_RETRY_SECONDS: Final[int] = 60
+# how long past its poll time the last answer of the feed still stands in for one that
+# failed; its songs end by their own times, after that the title of the stream shows
+FEED_KEEP_SECONDS: Final[int] = 180
 # a playlist is never read further than this
 MAX_PLAYLIST_BYTES: Final[int] = 512 * 1024
 # the start of a segment that holds its ID3 tag; the rest of the segment is audio
@@ -163,10 +166,16 @@ class RadioplayerProvider(MusicProvider):
     _countries: list[str]
     _stations: dict[str, Station]
     _throttler: Throttler
-    # per station: until when the last answer of the feed holds, and that answer
-    # (None when the feed failed)
-    _feeds: dict[str, tuple[float, dict[str, Any] | None]]
+    # per station: until when the last answer of the feed holds, that answer (None when the
+    # feed failed), and until when it may stand in for one that failed
+    _feeds: dict[str, tuple[float, dict[str, Any] | None, float]]
     _feed_locks: dict[str, asyncio.Lock]
+    # the stations whose feed failed and whose last answer stands in
+    _kept: set[str]
+    # until when Radioplayer asked to be left alone (a 429): it limits the whole server
+    _wait_until: float
+    # the name of each station that played, to know it in the titles of its stream
+    _names: dict[str, str]
     # per playing stream, by the id of its stream details, until these are gone
     _sessions: dict[int, Session]
 
@@ -208,6 +217,9 @@ class RadioplayerProvider(MusicProvider):
         self._throttler = Throttler(rate_limit=5, period=1)
         self._feeds = {}
         self._feed_locks = {}
+        self._kept = set()
+        self._wait_until = 0.0
+        self._names = {}
         self._sessions = {}
 
     @property
@@ -476,12 +488,14 @@ class RadioplayerProvider(MusicProvider):
             raise UnplayableMediaError(f"Unsupported media type: {media_type}")
         if station := self._stations.get(item_id):
             path = station.stream_url
+            self._names[item_id] = station.name
         else:
             # asked at every start: the stream addresses carry parameters that may change
             details = await self._station(*_catalog_id(item_id))
             if details is None or not details[2]:
                 raise UnplayableMediaError(f"Radioplayer has no stream for station {item_id}")
             path = await self._working_stream(details[2])
+            self._names[item_id] = details[0]
         return StreamDetails(
             provider=self.instance_id,
             item_id=item_id,
@@ -538,14 +552,19 @@ class RadioplayerProvider(MusicProvider):
         try:
             await self._read_hls_title(streamdetails, session)
             events = await self._events(*ids)
+            station = self._names.get(streamdetails.item_id, "")
+            data = streamdetails.data or {}
+            in_stream = str(data.get(STREAMDETAILS_INBAND_TITLE_KEY) or "")
             if events is None or feed_is_empty(events):
                 # the feed can't be reached or names nothing: the title in the stream is all there is
-                data = streamdetails.data or {}
-                metadata = split_stream_title(str(data.get(STREAMDETAILS_INBAND_TITLE_KEY) or ""))
+                metadata = split_stream_title(in_stream, station)
             elif heard:
-                metadata = _heard_song(streamdetails, session, events, now)
+                metadata = _heard_song(streamdetails, session, events, now, station)
             else:
                 metadata = parse_now_playing(events, now)
+            if metadata is None and "-".join(ids) in self._kept:
+                # the song of the last answer ended while the feed fails: the stream knows more
+                metadata = split_stream_title(in_stream, station)
             await self._show(streamdetails, session, metadata)
         finally:
             session.busy = False
@@ -723,17 +742,24 @@ class RadioplayerProvider(MusicProvider):
         key = f"{country}-{rp_id}"
         lock = self._feed_locks.setdefault(key, asyncio.Lock())
         async with lock:
-            due, events = self._feeds.get(key, (0.0, None))
+            due, events, keep_until = self._feeds.get(key, (0.0, None, 0.0))
             if time.monotonic() < due:
                 return events
             try:
                 answer = await self._fetch(FEED_URL.format(country=country), {"rpId": rp_id})
             except ProviderUnavailableError:
-                answer = None
+                # a hiccup keeps the last answer a while, so a song does not flip to the stream title
+                kept = events if time.monotonic() < keep_until else None
+                self._feeds[key] = (time.monotonic() + FEED_RETRY_SECONDS, kept, keep_until)
+                if kept is not None:
+                    self._kept.add(key)
+                return kept
+            self._kept.discard(key)
             if not isinstance(answer, dict):
-                self._feeds[key] = (time.monotonic() + FEED_RETRY_SECONDS, None)
+                self._feeds[key] = (time.monotonic() + FEED_RETRY_SECONDS, None, 0.0)
                 return None
-            self._feeds[key] = (time.monotonic() + poll_seconds(answer), answer)
+            due = time.monotonic() + poll_seconds(answer)
+            self._feeds[key] = (due, answer, due + FEED_KEEP_SECONDS)
             return answer
 
     @use_cache(SEARCH_CACHE_SECONDS, cache_none=False)
@@ -802,14 +828,17 @@ class RadioplayerProvider(MusicProvider):
         """
         Return the content of a Radioplayer answer, or None when Radioplayer refuses it (4xx).
 
-        Raise ProviderUnavailableError when Radioplayer can't be reached or answers nonsense,
-        so a hiccup never reads as a station that is gone.
+        Raise ProviderUnavailableError when Radioplayer can't be reached, answers nonsense, times
+        out (408) or asks to wait (429), so a hiccup never reads as a station that is gone. After a
+        429 nothing is asked until the wait it names, at least the feed retry time, is over.
 
         :param url: The address to ask.
         :param params: The query parameters.
         :param body: A JSON body to post; the request is a GET without one.
         """
         method = "GET" if body is None else "POST"
+        if time.monotonic() < self._wait_until:
+            raise ProviderUnavailableError("Radioplayer asked to wait")
         try:
             async with (
                 self._throttler,
@@ -817,12 +846,16 @@ class RadioplayerProvider(MusicProvider):
                     method, url, params=params, json=body, timeout=REQUEST_TIMEOUT
                 ) as response,
             ):
-                if 400 <= response.status < 500:
+                if 400 <= response.status < 500 and response.status not in (408, 429):
                     self.logger.debug("Radioplayer refused %s: %s", url, response.status)
                     return None
                 response.raise_for_status()
                 return parse_json(await response.text())
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            if isinstance(err, aiohttp.ClientResponseError) and err.status == 429:
+                wait = max(_retry_after(err), FEED_RETRY_SECONDS)
+                self._wait_until = max(self._wait_until, time.monotonic() + wait)
+                self.logger.info("Radioplayer asked to wait %d s", wait)
             self.logger.debug("Radioplayer request %s failed: %s", url, err)
             raise ProviderUnavailableError(f"Radioplayer can't be reached: {err}") from err
 
@@ -866,7 +899,11 @@ def _catalog_id(item_id: str) -> tuple[str, str]:
 
 
 def _heard_song(
-    streamdetails: StreamDetails, session: Session, events: dict[str, Any], now: float
+    streamdetails: StreamDetails,
+    session: Session,
+    events: dict[str, Any],
+    now: float,
+    station: str = "",
 ) -> StreamMetadata | None:
     """Return the metadata of the song that is heard now, when the feed is ahead of the stream."""
     session.add_feed(events, now)
@@ -882,7 +919,7 @@ def _heard_song(
     if held:
         session.held = held
         session.proven = session.proven or (held.icy and held.item is not None)
-        return metadata_of(held, now)
+        return metadata_of(held, now, station)
     # no song to show: the item of the feed that is no song, or else the station itself;
     # a song the feed lists without times can't be placed, so it is shown as before
     untimed = not isinstance(results, dict) or timed_item(results.get("now")) is None

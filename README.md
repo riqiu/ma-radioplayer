@@ -30,7 +30,10 @@ the programme.
   history): the title the stream carries, as for any other radio station, until the feed names
   something again. On an HLS station that is the title in its segments (an ID3 tag) or its
   playlist (`#EXTINF`, as `Artist - Title`, or `title=` and `artist=`); some stations rotate the
-  song with their own name there.
+  song with their own name there. A title whose artist is the station's name, or two or more
+  words of it, such as `Studio Brussel - Het Land van Ooit`, is shown whole, without an artist.
+  A feed that can't be reached for a moment changes nothing: its last answer stands for up to
+  3 minutes more, until the song it names ends.
 
 ## Recently played
 
@@ -140,7 +143,10 @@ https://core-search.radioplayer.cloud/056/qp/v4/events?rpId=5067
 While a station plays, Music Assistant asks the provider every few seconds what plays. The
 provider asks the feed of that station at most as often as the feed says it may (its
 `pollNext`, kept between 10 seconds and 5 minutes) and shares the answer between all players
-on that station. After a failed request it waits a minute before it asks again. It sends no
+on that station. After a failed request it waits a minute before it asks again. When
+Radioplayer answers that it gets too many requests (429), the provider asks it nothing at all
+until the wait it names is over, at least a minute; stations found through the search can't
+be started in that time, as their stream is looked up at Radioplayer. It sends no
 account, key or personal data: only the id of the station, or the text searched for.
 
 A search asks each picked country once and keeps the answer for a day. Opening a song under

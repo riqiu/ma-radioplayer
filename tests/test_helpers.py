@@ -199,6 +199,29 @@ def test_split_stream_title() -> None:
     assert split_stream_title("  ") is None
 
 
+def test_split_stream_title_station() -> None:
+    """A title whose artist is the station names a programme: it stays whole, without an artist."""
+    for title, station in (
+        ("Studio Brussel - Het Land van Ooit", "VRT Studio Brussel"),
+        ("RADIO 2 - De Madammen", "Radio 2 Vlaams-Brabant"),
+        ("Willy - Willy's Wereld", "Willy"),
+    ):
+        metadata = split_stream_title(title, station)
+        assert metadata is not None
+        assert (metadata.artist, metadata.title) == (None, title)
+    # an artist that only starts like the station, or one word of a longer name, is a song
+    for title, station in (
+        ("Willy DeVille - Spanish Stroll", "Willy"),
+        ("MAGIC! - Rude", "Magic Radio"),
+        ("fun. - We Are Young", "Fun Radio"),
+        ("Radio - Song", "Radio 2 Vlaams-Brabant"),
+    ):
+        song = split_stream_title(title, station)
+        assert song is not None
+        assert song.artist == title.split(" - ")[0]
+    assert split_stream_title("Studio Brussel - X", "") is not None
+
+
 # an answer of the search, as JSONP: two groups, the same station in both, and a programme
 SEARCH_JSONP = (
     'callback({"responseStatus":"SUCCESS","total":3,"results":{'

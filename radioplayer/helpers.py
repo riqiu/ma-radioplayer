@@ -620,19 +620,37 @@ def poll_seconds(events: dict[str, Any]) -> float:
     return min(max(poll_next / 1000, MIN_POLL_SECONDS), MAX_POLL_SECONDS)
 
 
-def split_stream_title(stream_title: str) -> StreamMetadata | None:
+def split_stream_title(stream_title: str, station: str = "") -> StreamMetadata | None:
     """
     Return the metadata of an ``Artist - Title`` stream title, or None when it is empty.
 
+    A title whose artist is the station, such as ``Studio Brussel - Het Land van Ooit`` on
+    VRT Studio Brussel, names a programme or a jingle: it stays whole, without an artist.
+
     :param stream_title: The title the stream carries.
+    :param station: The name of the station.
     """
     stream_title = stream_title.strip()
     if not stream_title:
         return None
     artist, separator, title = stream_title.partition(" - ")
-    if not separator or not title.strip():
+    if not separator or not title.strip() or _names_station(artist, station):
         return StreamMetadata(title=stream_title)
     return StreamMetadata(title=title.strip(), artist=artist.strip() or None)
+
+
+def _names_station(artist: str, station: str) -> bool:
+    """
+    Return whether an artist is the station: its whole name, or two or more of its words in a row.
+
+    One word of a longer name is a band as often as the station (MAGIC! on Magic Radio).
+    """
+    words, names = re.findall(r"\w+", _fold(artist)), re.findall(r"\w+", _fold(station))
+    if not words or words == names:
+        return bool(words)
+    return len(words) >= 2 and any(
+        names[i : i + len(words)] == words for i in range(len(names) - len(words) + 1)
+    )
 
 
 def _is_web_address(value: str) -> bool:
