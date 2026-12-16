@@ -10,7 +10,7 @@ from music_assistant_models.enums import StreamType
 from music_assistant.controllers.streams.constants import STREAMDETAILS_INBAND_TITLE_KEY
 from radioplayer import helpers, sync
 from radioplayer.helpers import Item, timed_items
-from radioplayer.sync import Flip, Held, Session, names_item, shown_item
+from radioplayer.sync import Flip, Held, Proof, Session, names_item, shown_item
 
 if TYPE_CHECKING:
     from music_assistant_models.streamdetails import StreamMetadata
@@ -328,13 +328,42 @@ def test_tune_in_is_released_near_the_end() -> None:
     assert real.until == 1010 + 360 + sync.HOLD_EXTRA_SECONDS
 
 
-def test_tune_in_on_an_old_song() -> None:
-    """A first title that names a song that started over 150 s ago names nothing."""
+def _icy(held: Held | None) -> bool:
+    """Return whether what is shown comes from a flip."""
+    return held is not None and held.icy
+
+
+def test_tune_in_names_a_song_until_a_minute_after_its_end() -> None:
+    """A first title names a song heard from its middle, 200 s in; one flip later it must be 150 s."""
     song = Item(1000, 1400, "Long Song", "ART", None)
-    flip = Flip("ART - Long Song", 1200, first=True)
-    held = shown_item([song], [flip], None, 1201, 20)
+    held = shown_item([song], [Flip("ART - Long Song", 1200, first=True)], None, 1201, 20)
     assert held is not None
-    assert not held.icy
+    assert (held.item, held.icy) == (song, True)
+    # a title heard later than a minute after the end is a stale one
+    late = Flip("ART - Long Song", 1400 + sync.TUNE_IN_RELEASE_SECONDS + 1, first=True)
+    assert not _icy(shown_item([song], [late], None, late.time + 1, 20))
+    # a flip that is no first title keeps the 150 s
+    assert not _icy(shown_item([song], [Flip("ART - Long Song", 1200)], None, 1201, 20))
+    # the song before is shown at most to its end plus 70 s (60 to be named, 10 of margin)
+    one, two = Item(1000, 1200, "One", "ART", None), Item(1200, 1400, "Two", "ART", None)
+    flip = Flip("ART - One", 1200 + sync.TUNE_IN_RELEASE_SECONDS, first=True)
+    held = shown_item([one, two], [flip], None, flip.time + 1, 20)
+    assert held is not None
+    assert held.item == one
+    assert held.until == 1200 + sync.TUNE_IN_RELEASE_SECONDS + sync.HOLD_EXTRA_SECONDS
+    assert shown_item([one, two], [flip], held, 1200 + 71, 20, proven=True) is None
+
+
+def test_tune_in_on_placeholder_lengths() -> None:
+    """On placeholder lengths a song ends where the next starts: 300 s into 180 s is still it."""
+    songs = [_song(f"Song {n}", "ART", 1000 + 180 * n, 1180 + 180 * n) for n in range(4)]
+    flip = Flip("ART - Song 3", 1540 + 300, first=True)
+    held = shown_item(songs, [flip], None, flip.time + 1, 20)
+    assert held is not None
+    assert (held.item, held.icy, held.heard) == (songs[3], True, None)
+    # past twice the length of the newest and a minute, it is not named
+    late = Flip("ART - Song 3", 1540 + 360 + 61, first=True)
+    assert not _icy(shown_item(songs, [late], None, late.time + 1, 20))
 
 
 def test_jingle_inside_a_song() -> None:
@@ -417,14 +446,14 @@ def test_heard_song_overrides_the_clock() -> None:
     assert (heard.item, heard.icy) == (first, True)
 
 
-def test_first_accepted_title_is_the_tune_in() -> None:
-    """The first title taken as a flip has no bar, also when it comes late."""
+def test_first_title_after_a_start_is_a_flip_when_it_comes_late() -> None:
+    """The title the server held is no flip; a title that comes after the tune-in seconds is one."""
     session = Session.start({STREAMDETAILS_INBAND_TITLE_KEY: "OLD - Before"})
-    session.observe(_data((60, 500, "NEW - One")), 20, 1020, 520)
+    session.observe(_data((60, 520, "NEW - One")), 20, 1020, 520)
     session.observe(_data(now="NEW - One"), 60, 1060, 560)
     session.observe(_data((100, 561, "NEW - Two")), 61, 1061, 561)
     session.observe(_data(now="NEW - Two"), 100, 1100, 600)
-    assert [f.first for f in session.flips] == [True, False]
+    assert [f.first for f in session.flips] == [False, False]
 
 
 def test_old_flip_does_not_return_after_the_hold() -> None:
@@ -447,18 +476,18 @@ def test_old_flip_does_not_return_after_the_hold() -> None:
 
 def _replay(
     first_at: float, shift: float = 5, end: float = 1797337260
-) -> tuple[list[tuple[int, Held]], Session]:
+) -> tuple[list[tuple[int, Held]], Proof]:
     """
     Replay the Bruce capture of 12-15: the feed answers and the stream titles as they came.
 
     The first title is the tune-in at ``first_at``; the others are heard ``shift`` seconds
-    after the stream carried them. Returns what was shown each second and the session.
+    after the stream carried them. Returns what was shown each second and the proof.
     """
     recording = _feed("bruce_1215")
     answers = list(recording["feed"])
     titles = [Flip(i["title"], i["t"] + shift) for i in recording["icy"]]
     titles[0] = Flip(titles[0].title, first_at, first=True)
-    session, shown = Session(), []
+    session, proof, shown = Session(), Proof(), []
     for now in range(int(answers[0]["t"]), int(end)):
         while answers and answers[0]["t"] <= now:
             session.add_feed({"results": {"now": answers.pop(0)["now"]}}, now)
@@ -470,14 +499,15 @@ def _replay(
             session.held,
             now,
             20,
-            proven=session.proven,
+            proven=proof.state == sync.PROVEN,
+            clock=proof.state == sync.UNPROVABLE,
             station="Bruce",
         )
+        proof.update(session.flips, session.timeline.values(), held, now, "Bruce")
         if held:
             session.held = held
-            session.proven = session.proven or (held.icy and held.item is not None)
             shown.append((now, held))
-    return shown, session
+    return shown, proof
 
 
 def _title(held: Held) -> str:
@@ -515,7 +545,7 @@ UNAIRED = {"Poison", "No Matter What", "Back In A Minute", "Stuck In The Middle 
 
 def test_bruce_replay_proven_start() -> None:
     """The stream decides: songs the feed lists but the station never aired are not shown."""
-    shown, session = _replay(first_at=1797336483)
+    shown, proof = _replay(first_at=1797336483)
     order: list[str] = []
     for _, held in shown:
         if not order or order[-1] != _title(held):
@@ -530,19 +560,18 @@ def test_bruce_replay_proven_start() -> None:
     # the lengths are placeholders: no bar; Rammstein was never listed, so it is text only
     assert all(held.heard is None for _, held in shown)
     _assert_item_or_text(shown, 1797336000)
-    assert session.proven
+    assert proof.state == sync.PROVEN
     # Van Halen stays past its fake end (3 min after it started playing)
     flip = 1797336968.1 + 5
     assert any(_title(h) == "Ain't Talkin' 'Bout Love" for t, h in shown if t >= flip + 210)
 
 
 def test_bruce_replay_unproven_start() -> None:
-    """A station proven late may show an unaired song before; once proven, never again."""
+    """A station proven late shows no song of the feed before; once proven, never an unaired one."""
     shown, _ = _replay(first_at=1797336488)
     proven_at = next(t for t, h in shown if h.icy and h.item)
-    assert proven_at > 1797336500
-    assert "Poison" in {_title(h) for t, h in shown if t < proven_at}
-    assert not UNAIRED & {_title(h) for t, h in shown if t >= proven_at}
+    assert not any(t < proven_at for t, _ in shown)
+    assert not UNAIRED & {_title(h) for _, h in shown}
     _assert_item_or_text([(t, h) for t, h in shown if t >= proven_at], proven_at)
 
 
@@ -555,7 +584,7 @@ def test_speaker_move_goes_on_with_the_song() -> None:
     one = _song("Song One", "ART", 1000, 1180)
     queued = _song("Never Aired", "BAD", 1180, 1360)
     two = _song("Song Two", "ART", 1240, 1420)
-    before = Session(proven=True, timeline={one.start: one})
+    before = Session(timeline={one.start: one})
     before.held = shown_item([one], [Flip("ART - Song One", 1010)], None, 1011, 20, proven=True)
     before.seen = 1100
     assert before.held is not None
@@ -563,7 +592,7 @@ def test_speaker_move_goes_on_with_the_song() -> None:
     # the move: the title of the song that plays on is lost on the new stream
     moved = Session().carry(before, 1110)
     moved.timeline[queued.start] = queued
-    held = shown_item(moved.timeline.values(), [], moved.held, 1200, 20, proven=moved.proven)
+    held = shown_item(moved.timeline.values(), [], moved.held, 1200, 20, proven=True)
     assert held is not None
     assert held.item == one
     # the first title of the new stream names the next song: it shows, the queued one never did
@@ -574,15 +603,37 @@ def test_speaker_move_goes_on_with_the_song() -> None:
     assert held.item == two
 
 
-def test_late_new_stream_keeps_only_the_proof() -> None:
-    """A station played again later shows no song of the feed alone, nor the old one."""
+def test_late_new_stream_carries_nothing() -> None:
+    """A station played again later keeps no song and no timeline; the proof is the provider's."""
     queued = _song("Never Aired", "BAD", 2000, 2180)
-    before = Session(proven=True, seen=1100)
+    before = Session(seen=1100)
     before.held = Held(_song("Song One", "ART", 1000, 1180), 1000, 1800, icy=True)
     again = Session().carry(before, 2010)
-    assert (again.proven, again.held, again.timeline) == (True, None, {})
-    assert shown_item([queued], [], None, 2050, 20, proven=again.proven) is None
-    assert Session().carry(None, 2010).proven is False
+    assert (again.held, again.timeline) == (None, {})
+    assert shown_item([queued], [], None, 2050, 20, proven=True) is None
+    assert Session().carry(None, 2010).held is None
+
+
+def test_first_title_after_a_move_replaces_the_carried_hold() -> None:
+    """The title the server held is no flip; the next one, heard late, is, and replaces the hold."""
+    one = _song("Song One", "ART", 1000, 1200)
+    two = _song("Song Two", "ART", 1200, 1400)
+    before = Session(timeline={one.start: one}, seen=1100)
+    before.held = shown_item([one], [Flip("ART - Song One", 1010)], None, 1011, 20, proven=True)
+    moved = Session.start({STREAMDETAILS_INBAND_TITLE_KEY: "ART - Song One"}).carry(before, 1110)
+    moved.timeline[two.start] = two
+    moved.observe(_data((30, 500, "ART - Song Two")), 29, 1229, 529)
+    moved.observe(_data(now="ART - Song Two"), 30, 1230, 530)
+    assert [f.first for f in moved.flips] == [False]
+    held = shown_item(moved.timeline.values(), moved.flips, moved.held, 1231, 20, proven=True)
+    assert held is not None
+    assert (held.item, held.heard) == (two, 1230)
+    # a title the feed lists no song for shows as text
+    moved.observe(_data((60, 531, "NEW - Unlisted")), 59, 1259, 531)
+    moved.observe(_data(now="NEW - Unlisted"), 60, 1260, 532)
+    held = shown_item(moved.timeline.values(), moved.flips, held, 1261, 20, proven=True)
+    assert held is not None
+    assert held.text == "NEW - Unlisted"
 
 
 def test_stale_title_shows_no_text_after_the_hold() -> None:
@@ -727,3 +778,134 @@ def test_clock_keeps_the_flips_to_weigh_again() -> None:
     held = shown_item([ghost, real], [flip], held, 2031, 20)
     assert held is not None
     assert (held.item, held.icy, held.heard) == (real, True, 2000)
+
+
+def _run(
+    proof: Proof, flips: list[Flip], songs: list[Item], to: int, station: str = "Radio X"
+) -> Held | None:
+    """Drive a proof every 10 s from 1000 like the provider: what is known by then, no flips lost."""
+    held = None
+    for now in range(1000, to + 1, 10):
+        known = [f for f in flips if f.time <= now]
+        listed = [s for s in songs if s.start <= now]
+        held = (
+            shown_item(
+                listed,
+                known,
+                held,
+                now,
+                20,
+                proven=proof.state == sync.PROVEN,
+                clock=proof.state == sync.UNPROVABLE,
+                station=station,
+            )
+            or held
+        )
+        proof.update(known, listed, held, now, station)
+    return held
+
+
+def _queue(n: int = 6) -> list[Item]:
+    """Return songs of 100 s the feed lists, none of which the stream names."""
+    return [_song(f"Queued {k}", "ART", 1000 + 100 * k, 1100 + 100 * k) for k in range(n)]
+
+
+def test_unknown_station_shows_no_song_of_the_feed(songs: list[Item]) -> None:
+    """Until a flip names a song nothing of the feed shows, the song of the clock included."""
+    assert shown_item(songs, [], None, TUBEWAY + 30, 20, clock=False) is None
+    # a flip that names a song shows it
+    held = shown_item(songs, [Flip(IN_TUBEWAY, TUBEWAY + 35)], None, TUBEWAY + 36, 20, clock=False)
+    assert held is not None
+    assert (held.item, held.icy) == (songs[-1], True)
+
+
+def test_proof_comes_from_a_flip_that_names_a_song() -> None:
+    """The first match proves the station, and is to be remembered each time a song is named."""
+    proof, one = Proof(), _song("Song One", "ART", 1000, 1200)
+    _run(proof, [Flip("ART - Song One", 1050)], [one], 1100)
+    assert (proof.state, proof.dirty) == (sync.PROVEN, True)
+    proof.dirty = False
+    two = _song("Song Two", "ART", 1200, 1400)
+    _run(proof, [Flip("ART - Song One", 1050), Flip("ART - Song Two", 1230)], [one, two], 1250)
+    assert proof.dirty
+
+
+def test_tune_in_and_one_advert_do_not_make_a_station_unprovable() -> None:
+    """A song with an artist, even one the feed never lists, is a title that can name songs."""
+    proof = Proof()
+    flips = [
+        Flip("ART - Unlisted", 1000, first=True),
+        Flip("STOP ADBREAK 1", 1100),
+        Flip("AD 2", 1200),
+        Flip("AD 3", 1300),
+    ]
+    _run(proof, flips, _queue(), 1500)
+    assert (proof.state, proof.dirty) == (sync.UNKNOWN, False)
+
+
+def test_titles_without_an_artist_make_it_unprovable_and_are_remembered() -> None:
+    """Three different ids over 4 minutes while the feed moved past two songs: the clock, kept."""
+    proof = Proof()
+    flips = [Flip("17537 - 15706", 1000, first=True), Flip("20001", 1130), Flip("30002", 1250)]
+    _run(proof, flips, _queue(), 1200)
+    # not yet 240 s
+    assert proof.state == sync.UNKNOWN
+    held = _run(proof, flips, _queue(), 1300)
+    assert (proof.state, proof.dirty, proof.cached) == (sync.UNPROVABLE, True, True)
+    # the clock shows the song of the feed from then on
+    assert held is not None
+    assert not held.icy
+
+
+def test_programme_titles_without_two_timed_songs_are_not_remembered() -> None:
+    """A feed with only a station item can't show it was passed: unprovable for this run only."""
+    proof = Proof()
+    flips = [Flip(f"Programme {n}", 1000 + 80 * n, first=n == 0) for n in range(5)]
+    _run(proof, flips, [], 1400)
+    assert (proof.state, proof.dirty, proof.cached) == (sync.UNPROVABLE, False, False)
+    # the feed then moves past two songs: now it is worth remembering
+    _run(proof, flips, _queue(), 1400)
+    assert (proof.dirty, proof.cached) == (True, True)
+
+
+def test_news_without_song_titles_is_not_unprovable() -> None:
+    """Six minutes of one news title while the feed lists songs the stream never names."""
+    proof = Proof()
+    _run(proof, [Flip("Nieuws", 1000, first=True), Flip("Het nieuws", 1100)], _queue(), 1400)
+    assert (proof.state, proof.dirty) == (sync.UNKNOWN, False)
+
+
+def test_unmatched_song_flips_make_it_unprovable_for_this_run() -> None:
+    """Two song flips that the feed, listing later songs, never named: after 6 minutes."""
+    proof = Proof()
+    flips = [Flip("A - Never Listed", 1100), Flip("B - Never Listed Either", 1200)]
+    _run(proof, flips, _queue(), 1150)
+    # a flip is judged a minute after it came
+    assert proof.unmatched == 0
+    _run(proof, flips, _queue(), 1300)
+    assert proof.unmatched == 2
+    assert proof.state == sync.UNKNOWN
+    held = _run(proof, flips, _queue(), 1370)
+    assert (proof.state, proof.dirty, proof.cached) == (sync.UNPROVABLE, False, False)
+    assert held is not None
+    # one flip alone is not enough
+    lone = Proof()
+    _run(lone, flips[:1], _queue(), 1400)
+    assert lone.state == sync.UNKNOWN
+    # a later match proves it, and the proof is remembered
+    flips.append(Flip("ART - Queued 4", 1450))
+    _run(proof, flips, _queue(), 1460)
+    assert (proof.state, proof.dirty) == (sync.PROVEN, True)
+
+
+def test_proof_is_loaded_from_what_was_remembered() -> None:
+    """A remembered state is taken, anything else is unknown, and nothing is written back."""
+    for stored, state in (
+        (sync.PROVEN, sync.PROVEN),
+        (sync.UNPROVABLE, sync.UNPROVABLE),
+        (None, sync.UNKNOWN),
+        ("x", sync.UNKNOWN),
+    ):
+        proof = Proof()
+        proof.load(stored)
+        assert (proof.state, proof.dirty) == (state, False)

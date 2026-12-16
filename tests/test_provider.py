@@ -28,6 +28,7 @@ from music_assistant.controllers.streams.constants import (
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.music_provider import MusicProvider
 from radioplayer import STREAM_METADATA_UPDATE_INTERVAL, SYNC_METADATA_UPDATE_INTERVAL
+from radioplayer.sync import Proof
 from tests import DOMAIN, live
 
 STATIONS = [
@@ -825,10 +826,8 @@ async def test_heard_song_follows_the_stream(
         await callback(details, elapsed)
         return cast("StreamMetadata | None", details.stream_metadata)
 
-    # tuning in: the feed is 10 s into the song, the stream 20 s behind it: the one before
-    shown = await tick(1010.0, 0)
-    assert shown is not None
-    assert (shown.title, shown.elapsed_time) == ("Old Song", None)
+    # tuning in: nothing proves the station yet, so no song of the feed shows
+    assert await tick(1010.0, 0) is None
     # the stream's first title is the song that plays: no bar yet
     data[STREAMDETAILS_INBAND_TITLE_KEY] = "NOORDKAAP - Arme Joe"
     shown = await tick(1015.0, 5)
@@ -879,6 +878,7 @@ async def test_start_over_while_the_feed_is_down(
     details, callback, _ = await _times_setup(
         mass, [_feed(1000), None], monkeypatch, heard_titles=True
     )
+    _set_proof(callback, "unprovable")
     await callback(details, 50)
     assert details.stream_metadata is not None
     await callback(details, 0)
@@ -924,6 +924,7 @@ async def test_station_without_flips_has_no_bar(
     details, callback, _ = await _times_setup(
         mass, [feed, None, feed, feed], monkeypatch, heard_titles=True
     )
+    _set_proof(callback, "unprovable")
     details.data[STREAMDETAILS_INBAND_TITLE_KEY] = "Some Station"
     await callback(details, 30)
     shown = details.stream_metadata
@@ -941,6 +942,13 @@ async def test_station_without_flips_has_no_bar(
     del details, callback
     gc.collect()
     assert provider._sessions == {}  # noqa: SLF001
+
+
+def _set_proof(callback: Any, state: str) -> Any:
+    """Give the station of a callback a known proof, as if it came from the cache."""
+    proof = Proof(state=state)
+    callback.__self__._proofs["056-5067"] = proof  # noqa: SLF001
+    return proof
 
 
 def _feed_song() -> dict[str, Any]:
@@ -982,6 +990,7 @@ async def test_flip_during_a_cover_search(
     }
     details, callback, _ = await _times_setup(mass, [feed, feed], monkeypatch, heard_titles=True)
     data = details.data
+    _set_proof(callback, "unprovable")
     data[STREAMDETAILS_INBAND_TITLE_KEY] = "OLD - Song before"
     waiting, release = asyncio.Event(), asyncio.Event()
 
@@ -1022,7 +1031,7 @@ async def test_title_set_at_the_first_call_is_the_tune_in(
     provider: Any = callback.__self__
     session = provider._sessions[id(details)]  # noqa: SLF001
     assert [f.first for f in session.flips] == [True]
-    assert session.proven
+    assert provider._proofs[details.item_id].state == "proven"  # noqa: SLF001
     assert details.stream_metadata is not None
     assert (details.stream_metadata.title, details.stream_metadata.elapsed_time) == (
         "Arme Joe",
@@ -1529,3 +1538,151 @@ async def test_hls_segment_handed_over_once_after_a_failed_head(
     await provider._update_stream_metadata(details, 10)  # noqa: SLF001
     assert handed == ["Band - Song One"]
     assert session().hls_last_segment == url
+
+
+KEY = "radioplayer.proof.056-5067"
+NAMED = "NOORDKAAP - Arme Joe"
+
+
+def _heard(callback: Any, clock: list[float], monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Return a function that calls the callback of a stream at a time, with the title applied."""
+    monkeypatch.setattr("radioplayer.time.time", lambda: clock[0])
+
+    async def call(details: Any, at: float, elapsed: int, title: str | None = None) -> Any:
+        clock[0] = at
+        if title is not None:
+            details.data[STREAMDETAILS_INBAND_TITLE_KEY] = title
+        await callback(details, elapsed)
+        return details.stream_metadata
+
+    return call
+
+
+async def test_proof_is_kept_a_week_and_found_again_after_a_restart(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proven station is remembered; after a restart no queued song shows before a title names one."""
+    queued = _song(1200, "Next Song", "NEXT", 1400)
+    feed: dict[str, Any] = {
+        "results": {"previous": [_feed_song()], "now": queued},
+        "pollNext": 6000,
+    }
+    feeds: list[dict[str, Any] | None] = [{"results": {"now": _feed_song()}, "pollNext": 6000}]
+    details, callback, _ = await _times_setup(mass, feeds, monkeypatch, heard_titles=True)
+    provider: Any = callback.__self__
+    call = _heard(callback, [1030.0], monkeypatch)
+    sets: list[tuple[Any, ...]] = []
+    real_set = mass.cache.set
+
+    async def spy(*args: Any, **kwargs: Any) -> None:
+        sets.append((args, kwargs))
+        await real_set(*args, **kwargs)
+
+    monkeypatch.setattr(mass.cache, "set", spy)
+    shown = await call(details, 1030.0, 30, NAMED)
+    assert shown is not None
+    assert shown.title == "Arme Joe"
+    assert sets == [
+        (
+            (KEY, "proven"),
+            {"expiration": 604800, "provider": provider.instance_id},
+        )
+    ]
+    assert await mass.cache.get(KEY, provider=provider.instance_id) == "proven"
+    # the server restarts: nothing is held, the proof is read from the cache once
+    provider._proofs.clear()  # noqa: SLF001
+    provider._sessions.clear()  # noqa: SLF001
+    provider._last.clear()  # noqa: SLF001
+    again = await provider.get_stream_details("056-5067", MediaType.RADIO)
+    feeds.extend([feed] * 3)
+    monkeypatch.setattr(mass.cache, "set", real_set)
+    assert await call(again, 1215.0, 5) is None
+    assert provider._proofs["056-5067"].state == "proven"  # noqa: SLF001
+    assert await call(again, 1220.0, 10) is None
+
+
+async def test_a_speaker_move_goes_on_with_the_song(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new stream of the station that plays on keeps the song shown, not the feed's queued one."""
+    queued = _song(1200, "Next Song", "NEXT", 1400)
+    feed: dict[str, Any] = {
+        "results": {"previous": [_feed_song()], "now": queued},
+        "pollNext": 6000,
+    }
+    feeds: list[dict[str, Any] | None] = [feed] * 6
+    details, callback, _ = await _times_setup(mass, feeds, monkeypatch, heard_titles=True)
+    provider: Any = callback.__self__
+    call = _heard(callback, [1030.0], monkeypatch)
+    shown = await call(details, 1030.0, 30, NAMED)
+    assert shown is not None
+    assert shown.title == "Arme Joe"
+    await call(details, 1200.0, 200)
+    moved = await provider.get_stream_details("056-5067", MediaType.RADIO)
+    # the title of the song that plays on is lost on the new stream
+    shown = await call(moved, 1215.0, 3)
+    assert shown is not None
+    assert shown.title == "Arme Joe"
+    # a minute later nothing carries on: no queued song, nothing the stream did not name
+    fresh = await provider.get_stream_details("056-5067", MediaType.RADIO)
+    assert await call(fresh, 1400.0, 2) is None
+
+
+async def test_two_streams_share_the_proof_of_a_station(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What one stream proves holds for the other, and the cache is asked once."""
+    queued = _song(1200, "Next Song", "NEXT", 1400)
+    feed: dict[str, Any] = {
+        "results": {"previous": [_feed_song()], "now": queued},
+        "pollNext": 6000,
+    }
+    details, callback, _ = await _times_setup(mass, [feed] * 6, monkeypatch, heard_titles=True)
+    provider: Any = callback.__self__
+    asked: list[str] = []
+    real_get = mass.cache.get
+
+    async def get(key: str, *args: Any, **kwargs: Any) -> Any:
+        asked.append(key)
+        return await real_get(key, *args, **kwargs)
+
+    monkeypatch.setattr(mass.cache, "get", get)
+    other = await provider.get_stream_details("056-5067", MediaType.RADIO)
+    call = _heard(callback, [1030.0], monkeypatch)
+    await call(details, 1030.0, 30, NAMED)
+    # the other stream has its own session, no title yet, and the queued song is not shown
+    assert provider._sessions[id(details)] is not None  # noqa: SLF001
+    assert await call(other, 1215.0, 40) is None
+    assert provider._sessions[id(other)] is not provider._sessions[id(details)]  # noqa: SLF001
+    assert asked == [KEY]
+    assert provider._proofs["056-5067"].state == "proven"  # noqa: SLF001
+
+
+async def test_a_failing_cache_keeps_the_proof_in_memory_only(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading or writing the cache never breaks a call; a failed read is not tried again."""
+    feed: dict[str, Any] = {"results": {"now": _feed_song()}, "pollNext": 6000}
+    details, callback, _ = await _times_setup(mass, [feed] * 6, monkeypatch, heard_titles=True)
+    provider: Any = callback.__self__
+    calls: list[str] = []
+
+    async def failing(*_args: Any, **_kwargs: Any) -> None:
+        calls.append("x")
+        raise RuntimeError("cache is gone")
+
+    monkeypatch.setattr(mass.cache, "get", failing)
+    monkeypatch.setattr(mass.cache, "set", failing)
+    call = _heard(callback, [1030.0], monkeypatch)
+    # unknown: no song of the feed
+    assert await call(details, 1030.0, 20) is None
+    assert provider._proofs["056-5067"].state == "unknown"  # noqa: SLF001
+    assert await call(details, 1040.0, 30) is None
+    assert calls == ["x"]
+    # a flip proves the station, in memory
+    shown = await call(details, 1050.0, 40, NAMED)
+    assert shown is not None
+    assert shown.title == "Arme Joe"
+    assert provider._proofs["056-5067"].state == "proven"  # noqa: SLF001
+    assert not provider._proofs["056-5067"].dirty  # noqa: SLF001
+    assert calls == ["x", "x"]

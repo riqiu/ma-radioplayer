@@ -176,9 +176,11 @@ it, and uses that title only while the feed fails.
   live stations change, only own stations play.
 - The feed and the audio are not in exact sync: a new song can show some seconds early or
   late.
-- A station whose stream titles name no song (an id or an advert marker only) can't be checked
-  against the air: it may show a song the feed lists but the station never plays, and, when
-  its lengths are placeholders, no progress bar.
+- A station is shown by its name until one of its stream titles names a song of the feed; the
+  provider remembers that proof for 7 days. A station whose stream titles never name a song
+  (an id or an advert marker only) can't be checked against the air: after a few minutes it
+  shows the song the feed lists 20 seconds ago, which may be one the station never plays, and,
+  when its lengths are placeholders, no progress bar.
 - Recently played lists what the feed lists, including songs a station never aired.
 
 ## Development

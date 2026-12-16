@@ -8,7 +8,9 @@ module decides which song to show, from three paths:
 1. The server hands over the title in the stream at the moment the listener hears it (a
    flip). When such a title names a song of the feed, the station is proven: that song is
    shown from the flip on, with a progress bar that starts at the flip. A song the feed lists
-   up to a minute after the flip still matches. On a proven station only the stream decides:
+   up to a minute after the flip still matches; the first title of a stream, heard from the
+   middle of a song, names it up to a minute after its end. The proof is kept per station
+   (``Proof``). On a proven station only the stream decides:
    a song the feed lists but the stream never names is not shown, and a title the feed does
    not list yet is shown as text. When the feed gives (nearly) every song the same length,
    that length is a placeholder: there is no progress bar and the song stays until the next
@@ -17,8 +19,9 @@ module decides which song to show, from three paths:
    ago is shown, from the start the server's player has behind the live edge. Its stream titles
    (the provider reads them) never name a song here, as they run too far behind to be trusted;
    they only serve the feed-down fallback.
-3. Anything else shows the song of the feed that was playing 20 seconds ago, and becomes
-   path 1 as soon as a flip names a song. Before that, such a station may show a song the
+3. Anything else shows nothing of the feed's songs (the station shows) until a flip names a
+   song, which makes it path 1. A station whose titles never can (``Proof``) is shown by the
+   clock: the song of the feed that was playing 20 seconds ago. It may then show a song the
    feed lists but the station never airs.
 
 Only path 1 knows when the song starts, so only path 1 has a progress bar. The decision is
@@ -118,6 +121,22 @@ MIN_ARTIST_WORD: Final[int] = 3
 TIMELINE_SIZE: Final[int] = 10
 # a new stream of a station that played this recently goes on with what was shown (a speaker move)
 CARRY_SECONDS: Final[int] = 60
+# the states of the proof of a station
+PROVEN: Final = "proven"
+UNPROVABLE: Final = "unprovable"
+UNKNOWN: Final = "unknown"
+# how long the provider remembers a proof
+PROOF_CACHE_SECONDS: Final[int] = 604800
+# a station is unprovable when its titles name no artist: this many different ones, over this
+# long, while the feed moved past this many songs it timed
+UNPROVABLE_TITLES: Final[int] = 3
+UNPROVABLE_SPAN_SECONDS: Final[int] = 240
+UNPROVABLE_SONGS: Final[int] = 2
+# or when no flip proved it in this long, and this many song flips named nothing
+UNPROVABLE_WAIT_SECONDS: Final[int] = 360
+UNPROVABLE_UNMATCHED: Final[int] = 2
+# a song flip that named nothing is judged this long after it: the feed may list the song late
+FLIP_JUDGED_SECONDS: Final[int] = MAX_FEED_LAG_SECONDS
 
 
 @dataclass(frozen=True)
@@ -154,10 +173,7 @@ class Session:
     timeline: dict[float, Item] = field(default_factory=dict)
     flips: list[Flip] = field(default_factory=list)
     held: Held | None = None
-    proven: bool = False
     busy: bool = False
-    # whether a title was taken as a flip yet
-    opened: bool = False
     last_inband: str | None = None
     last_elapsed: float = 0.0
     # titles waiting in the server, with the time they were read (monotonic)
@@ -183,17 +199,14 @@ class Session:
         """
         Go on from the last stream of the same station, as after a speaker move.
 
-        The station stays proven: the feed alone never decides there again. Shortly after, the
-        song shown stays too, until the stream names the next: the title of the song that plays
-        on is often lost when the new stream starts.
+        Shortly after, the song shown stays, until the stream names the next: the title of the
+        song that plays on is often lost when the new stream starts.
 
         :param before: The last session of the station, if any.
         :param now: The current time, in seconds since the epoch.
         """
-        if before is not None:
-            self.proven = before.proven
-            if now - before.seen <= CARRY_SECONDS:
-                self.held, self.timeline = before.held, dict(before.timeline)
+        if before is not None and now - before.seen <= CARRY_SECONDS:
+            self.held, self.timeline = before.held, dict(before.timeline)
         return self
 
     def clear_hls(self, source: str | None = None) -> None:
@@ -258,7 +271,7 @@ class Session:
         title = title if isinstance(title, str) and title else None
         if title != self.last_inband and title is not None:
             # the first title of a stream, also one the server held from before it
-            first = self.last_inband is None or elapsed < TUNE_IN_SECONDS or not self.opened
+            first = self.last_inband is None or elapsed < TUNE_IN_SECONDS
             # the server removes a title from its list before it calls the provider, so a
             # real flip was in the list of the call before; a title it applied after the
             # wait for a position that never came is no flip of a song
@@ -266,7 +279,6 @@ class Session:
             heard = read is not None and mono - read < INBAND_TITLE_MAX_LEAD_SECONDS - 5
             if record and (first or heard):
                 self.flips.append(Flip(title, now, first))
-                self.opened = True
             kind = "flip, first" if first else "flip" if heard else "no flip, never heard"
             if not record:
                 kind = "no flip (HLS)"
@@ -328,11 +340,22 @@ def names_item(item: Item, text: str) -> bool:
 
 
 def _match(timeline: Sequence[Item], flip: Flip) -> Item | None:
-    """Return the song a flip names: the latest that started shortly before it, or just after."""
+    """
+    Return the song a flip names: the latest that started shortly before it, or just after.
+
+    The first title of a stream is heard from the middle of a song, so it names a song up to a
+    minute after its end instead of up to 150 seconds after its start.
+    """
+    ends = _ends(timeline, helpers.placeholder_lengths(timeline)) if flip.first else {}
     found = [
         item
         for item in timeline
-        if -MAX_FEED_LAG_SECONDS <= flip.time - item.start <= MAX_FLIP_AGE_SECONDS
+        if (
+            flip.time <= ends[item] + TUNE_IN_RELEASE_SECONDS
+            if flip.first
+            else flip.time - item.start <= MAX_FLIP_AGE_SECONDS
+        )
+        and flip.time - item.start >= -MAX_FEED_LAG_SECONDS
         and names_item(item, flip.title)
     ]
     return max(found, key=lambda item: item.start, default=None)
@@ -346,6 +369,7 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
     delay: float,
     *,
     proven: bool = False,
+    clock: bool = True,
     station: str = "",
 ) -> Held | None:
     """
@@ -354,7 +378,8 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
     A song named by a flip is shown from the flip until its end plus a margin, and only a
     different song named by a later flip, or the end of the margin, replaces it. Nothing ever
     steps back to an earlier song than the one shown. Without a flip, on a station that is
-    not proven, the song that played ``delay`` seconds ago is shown, without a progress bar.
+    not proven, the song that played ``delay`` seconds ago is shown, without a progress bar,
+    unless the station may not use the clock: then nothing is.
 
     On a proven station the stream's title decides: a song flip that names neither the shown
     song nor an earlier song of the feed ends the hold, and its title shows as text until the
@@ -369,7 +394,8 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
     :param held: What was shown the last time.
     :param now: The current time, in seconds since the epoch.
     :param delay: How far behind the feed the stream is, for a song without a flip.
-    :param proven: Whether a flip named a song of this stream before.
+    :param proven: Whether a flip named a song of this station before.
+    :param clock: Whether a station that is not proven may show the song of the clock.
     :param station: The name of the station, whose name in a title is no artist.
     """
     songs = list(timeline)
@@ -388,7 +414,7 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
         if text := _text_held(songs, flips, held, now, station):
             return text
         return held if held and held.icy and held.text and now <= held.until else None
-    return _clock_held(songs, held, now - delay, placeholder=placeholder)
+    return _clock_held(songs, held, now - delay, placeholder=placeholder) if clock else None
 
 
 def _song_flip(flip: Flip, station: str) -> bool:
@@ -478,20 +504,25 @@ def _text_held(
     return None
 
 
-def _clock_held(
-    songs: list[Item], held: Held | None, behind: float, *, placeholder: bool
-) -> Held | None:
-    """Return the song that played at a time, without a bar; the one shown while it still plays."""
+def _ends(songs: Sequence[Item], placeholder: bool) -> dict[Item, float]:  # noqa: FBT001
+    """Return when each song ends: by the feed, or where the next listed starts for placeholders."""
     # a placeholder length is no end: a song ends when the next one listed starts
     # (the newest, with no next one, at twice the length: past a song of the placeholder
     # length, a guess for the short placeholders some stations send)
     common = Counter(item.duration for item in songs).most_common(1)[0][0] if songs else 0
-    ends = {
+    return {
         item: min((s.start for s in songs if s.start > item.start), default=item.start + 2 * common)
         if placeholder
         else item.stop
         for item in songs
     }
+
+
+def _clock_held(
+    songs: list[Item], held: Held | None, behind: float, *, placeholder: bool
+) -> Held | None:
+    """Return the song that played at a time, without a bar; the one shown while it still plays."""
+    ends = _ends(songs, placeholder)
     covering = [item for item in songs if item.start <= behind < ends[item]]
     if not covering:
         return None
@@ -510,6 +541,112 @@ def _clock_held(
         return None if held and held.icy else held
     # the flips are weighed again on every call, so the time of the last matched one stays
     return Held(item, None, ends[item], flip_time=held.flip_time if held else 0.0)
+
+
+@dataclass
+class Proof:
+    """
+    What is known of a station: whether its titles name the songs of its feed.
+
+    ``proven``: a flip named a song of the feed, so the stream decides there. ``unprovable``: the
+    titles can't, so the clock shows. ``unknown``: not yet; nothing of the feed's songs shows.
+    A station is unprovable when its titles name no artist (three different ones over four
+    minutes) while the feed moved past two songs it timed; the provider remembers that and any
+    proof. Without the two songs, or when two song flips named nothing in six minutes while the
+    feed answered, it holds for this run only. Any later match proves the station.
+    """
+
+    state: str = UNKNOWN
+    # the state is to be remembered now
+    dirty: bool = False
+    # whether the remembered state is unprovable
+    cached: bool = False
+    began: float | None = None
+    matched_at: float = 0.0
+    # the flips up to this time are counted, those in this set judged
+    counted: float = 0.0
+    judged: set[float] = field(default_factory=set)
+    titles: set[str] = field(default_factory=set)
+    titles_from: float = 0.0
+    titles_to: float = 0.0
+    with_artist: bool = False
+    passed: set[float] = field(default_factory=set)
+    unmatched: int = 0
+
+    def load(self, state: Any) -> None:
+        """Take a state the provider remembered."""
+        if state in (PROVEN, UNPROVABLE):
+            self.state = state
+            self.cached = state == UNPROVABLE
+
+    def update(
+        self,
+        flips: Sequence[Flip],
+        songs: Iterable[Item],
+        held: Held | None,
+        now: float,
+        station: str,
+    ) -> None:
+        """
+        Weigh what the stream and the feed said so far.
+
+        :param flips: The titles heard, oldest first.
+        :param songs: The timed songs of the feed.
+        :param held: What is shown now.
+        :param now: The current time, in seconds since the epoch.
+        :param station: The name of the station.
+        """
+        timeline = sorted(songs, key=lambda item: item.start)
+        if self.began is None:
+            self.began = now
+        if held and held.icy and held.item and held.flip_time != self.matched_at:
+            self.matched_at = held.flip_time
+            self.state, self.dirty, self.cached = PROVEN, True, False
+        if self.state == PROVEN:
+            return
+        self.passed.update(i.start for i in timeline[:-1] if i.start > self.began)
+        for flip in flips:
+            if flip.time > self.counted:
+                self._count(flip, station)
+        self.counted = max([self.counted, *(f.time for f in flips)])
+        self._judge(flips, timeline, now, station)
+        if self.state == UNKNOWN and (
+            now - self.began >= UNPROVABLE_WAIT_SECONDS and self.unmatched >= UNPROVABLE_UNMATCHED
+        ):
+            self.state = UNPROVABLE
+        if (
+            not self.with_artist
+            and len(self.titles) >= UNPROVABLE_TITLES
+            and self.titles_to - self.titles_from >= UNPROVABLE_SPAN_SECONDS
+        ):
+            self.state = UNPROVABLE
+            if len(self.passed) >= UNPROVABLE_SONGS and not self.cached:
+                self.dirty = self.cached = True
+
+    def _judge(self, flips: Sequence[Flip], timeline: list[Item], now: float, station: str) -> None:
+        """Count the song flips that named nothing, each once, when the feed had time and moved on."""
+        for flip in flips:
+            if (
+                flip.time not in self.judged
+                and now >= flip.time + FLIP_JUDGED_SECONDS
+                and any(i.start > flip.time for i in timeline)
+            ):
+                self.judged.add(flip.time)
+                if _song_flip(flip, station) and _match(timeline, flip) is None:
+                    self.unmatched += 1
+        self.judged &= {f.time for f in flips}
+
+    def _count(self, flip: Flip, station: str) -> None:
+        """Count a title: with an artist, or one of the different ones without."""
+        shown = helpers.split_stream_title(flip.title, station)
+        # an id such as 17537 - 15706 has no artist either
+        if shown is not None and shown.artist and any(c.isalpha() for c in shown.artist):
+            self.with_artist = True
+            return
+        if not self.titles:
+            self.titles_from = flip.time
+        self.titles.add(_key(flip.title))
+        self.titles_to = flip.time
 
 
 def metadata_of(held: Held, now: float, station: str = "") -> StreamMetadata | None:

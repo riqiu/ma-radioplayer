@@ -80,7 +80,18 @@ from .helpers import (
     station_prefix,
     timed_item,
 )
-from .sync import Session, delay_of, enabled, is_hls, metadata_of, shown_item
+from .sync import (
+    PROOF_CACHE_SECONDS,
+    PROVEN,
+    UNPROVABLE,
+    Proof,
+    Session,
+    delay_of,
+    enabled,
+    is_hls,
+    metadata_of,
+    shown_item,
+)
 
 try:
     from music_assistant.helpers.aiohttp_client import encoded_request_url
@@ -180,6 +191,8 @@ class RadioplayerProvider(MusicProvider):
     _sessions: dict[int, Session]
     # the last session of each station, for a new stream of it to go on from
     _last: dict[str, Session]
+    # what is known of the proof of each station that played, loaded from the cache once
+    _proofs: dict[str, Proof]
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
         """Return the settings of the provider: the countries to search and own stations."""
@@ -224,6 +237,7 @@ class RadioplayerProvider(MusicProvider):
         self._names = {}
         self._sessions = {}
         self._last = {}
+        self._proofs = {}
 
     @property
     def max_concurrent_streams(self) -> None:
@@ -559,6 +573,7 @@ class RadioplayerProvider(MusicProvider):
                 return
             session.busy = True
         try:
+            proof = await self._proof(streamdetails.item_id)
             await self._read_hls_title(streamdetails, session)
             events = await self._events(*ids)
             station = self._names.get(streamdetails.item_id, "")
@@ -568,7 +583,8 @@ class RadioplayerProvider(MusicProvider):
                 # the feed can't be reached or names nothing: the title in the stream is all there is
                 metadata = split_stream_title(in_stream, station)
             elif heard:
-                metadata = _heard_song(streamdetails, session, events, now, station)
+                metadata = _heard_song(streamdetails, session, proof, events, now, station)
+                await self._remember(streamdetails.item_id, proof)
             else:
                 metadata = parse_now_playing(events, now)
             if metadata is None and "-".join(ids) in self._kept:
@@ -577,6 +593,34 @@ class RadioplayerProvider(MusicProvider):
             await self._show(streamdetails, session, metadata)
         finally:
             session.busy = False
+
+    async def _proof(self, item_id: str) -> Proof:
+        """Return the proof of a station: remembered from an earlier run, asked once per run."""
+        proof = self._proofs.get(item_id)
+        if proof is None:
+            # kept before the wait, so that a failure is not asked again
+            proof = self._proofs[item_id] = Proof()
+            try:
+                key = f"radioplayer.proof.{item_id}"
+                proof.load(await self.mass.cache.get(key, provider=self.instance_id))
+            except Exception as err:  # noqa: BLE001
+                self.logger.debug("Proof of %s not read: %r", item_id, err)
+        return proof
+
+    async def _remember(self, item_id: str, proof: Proof) -> None:
+        """Keep a proof a week, or this run only when the cache fails."""
+        if not proof.dirty:
+            return
+        proof.dirty = False
+        try:
+            await self.mass.cache.set(
+                f"radioplayer.proof.{item_id}",
+                proof.state,
+                expiration=PROOF_CACHE_SECONDS,
+                provider=self.instance_id,
+            )
+        except Exception as err:  # noqa: BLE001
+            self.logger.debug("Proof of %s not kept: %r", item_id, err)
 
     async def _read_hls_title(self, streamdetails: StreamDetails, session: Session) -> None:
         """
@@ -914,9 +958,10 @@ def _catalog_id(item_id: str) -> tuple[str, str]:
     return ids
 
 
-def _heard_song(
+def _heard_song(  # noqa: PLR0913, PLR0917 - the inputs of one decision
     streamdetails: StreamDetails,
     session: Session,
+    proof: Proof,
     events: dict[str, Any],
     now: float,
     station: str = "",
@@ -930,12 +975,14 @@ def _heard_song(
         session.held,
         now,
         delay_of(streamdetails),
-        proven=session.proven,
+        proven=proof.state == PROVEN,
+        # only a station that can't be proven, or an HLS stream, may show what the clock says
+        clock=proof.state == UNPROVABLE or is_hls(streamdetails),
         station=station,
     )
+    proof.update(session.flips, session.timeline.values(), held, now, station)
     if held:
         session.held = held
-        session.proven = session.proven or (held.icy and held.item is not None)
         return metadata_of(held, now, station)
     # no song to show: the item of the feed that is no song, or else the station itself;
     # a song the feed lists without times can't be placed, so it is shown as before
