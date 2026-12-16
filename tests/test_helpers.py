@@ -1,6 +1,8 @@
 """Tests of the parsing of the settings and of the feed, with answers shaped like the real ones."""
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -534,3 +536,38 @@ def test_song_times_changed() -> None:
 def test_song_times_ahead_of_the_start() -> None:
     """A feed ahead of the start of the song does not rewrite the times on every update."""
     assert not song_times_changed(_timed(START - 10), _timed(START - 5))
+
+
+def _recorded(name: str) -> list[helpers.Item]:
+    """Return the timed songs of a recorded feed: the answers in order, as the provider reads them."""
+    path = Path(__file__).parent / "feeds" / f"{name}.json"
+    answers = json.loads(path.read_text(encoding="utf-8"))["feed"]
+    return helpers.timed_items({"results": {"previous": [a["now"] for a in answers]}})
+
+
+def test_placeholder_lengths() -> None:
+    """Nearly every song of one length is a placeholder; real lengths and few songs are not."""
+    assert helpers.placeholder_lengths(_recorded("bruce_1215"))
+    assert helpers.placeholder_lengths(_recorded("fmgold_1215"))
+    nostalgie = [helpers.Item(n * 240, n * 240 + 240, f"T{n}", "A", None) for n in range(5)]
+    assert helpers.placeholder_lengths(nostalgie)
+    for name in ("tijdloze", "beat"):
+        answer = json.loads((Path(__file__).parent / "feeds" / f"{name}.json").read_text("utf-8"))
+        assert not helpers.placeholder_lengths(helpers.timed_items(answer))
+    varied = [helpers.Item(0, 200 + n * 7, f"T{n}", "A", None) for n in range(5)]
+    assert not helpers.placeholder_lengths(varied)
+    assert not helpers.placeholder_lengths(nostalgie[:2])
+
+
+def test_control_characters_are_no_title() -> None:
+    """An advert marker of one control character is no song; line breaks stay."""
+    assert helpers._text("\u0004") == ""  # noqa: SLF001
+    assert helpers._text(" a\nb\u0085 ") == "a\nb"  # noqa: SLF001
+    ad = {
+        "song": True,
+        "name": "\u0004",
+        "artistName": "Uw reclame",
+        "startTime": "1",
+        "stopTime": "181",
+    }
+    assert helpers.timed_item(ad) is None

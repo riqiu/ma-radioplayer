@@ -1,0 +1,120 @@
+{"kind":"station","name":"Planet Rock","t":1797426577.8}
+{"t":1797426579.0,"kind":"feed","now":{"name":"In The Stars","artistName":"The Rolling Stones","startTime":"1797426539","stopTime":"1797426790","song":true},"prev":[{"name":"Horse To Water","artistName":"These Wicked Rivers","startTime":"1797424798","stopTime":"1797425037"},{"name":"The Sky Is Fallin' Down","artistName":"Walter Trout","startTime":"1797425357","stopTime":"1797425569"},{"name":"That Was Yesterday","artistName":"Foreigner","startTime":"1797425579","stopTime":"1797425794"}]}
+{"t":1797426579.4,"kind":"icy","title":"In The Stars - The Rolling Stones"}
+{"t":1797426772.4,"kind":"icy","title":""}
+{"t":1797426774.4,"kind":"icy","title":"Spillways ft Joe Elliott - Ghost"}
+{"t":1797426820.2,"kind":"feed","now":{"name":"Spillways ft Joe Elliott","artistName":"Ghost","startTime":"1797426791","stopTime":"1797426976","song":true},"prev":[{"name":"The Sky Is Fallin' Down","artistName":"Walter Trout","startTime":"1797425357","stopTime":"1797425569"},{"name":"That Was Yesterday","artistName":"Foreigner","startTime":"1797425579","stopTime":"1797425794"},{"name":"Killer Queen","artistName":"Queen","startTime":"1797426315","stopTime":"1797426486"}]}
+{"t":1797426957.8,"kind":"icy","title":""}
+{"t":1797427001.0,"kind":"feed","now":{"name":"The Planet Rock Jukebox","artistName":null,"startTime":"1797426000","stopTime":"1797429600","song":null},"prev":[{"name":"The Sky Is Fallin' Down","artistName":"Walter Trout","startTime":"1797425357","stopTime":"1797425569"},{"name":"That Was Yesterday","artistName":"Foreigner","startTime":"1797425579","stopTime":"1797425794"},{"name":"Killer Queen","artistName":"Queen","startTime":"1797426315","stopTime":"1797426486"}]}
+{"t":1797427005.0,"kind":"icy","title":"Simple Man - Lynyrd Skynyrd"}
+{"t":1797427031.1,"kind":"feed","now":{"name":"Simple Man","artistName":"Lynyrd Skynyrd","startTime":"1797427022","stopTime":"1797427361","song":true},"prev":[{"name":"The Sky Is Fallin' Down","artistName":"Walter Trout","startTime":"1797425357","stopTime":"1797425569"},{"name":"That Was Yesterday","artistName":"Foreigner","startTime":"1797425579","stopTime":"1797425794"},{"name":"Killer Queen","artistName":"Queen","startTime":"1797426315","stopTime":"1797426486"}]}
+{"t":1797427341.8,"kind":"icy","title":""}
+{"t":1797427362.8,"kind":"feed","now":{"name":"The Planet Rock Jukebox","artistName":null,"startTime":"1797426000","stopTime":"1797429600","song":null},"prev":[{"name":"That Was Yesterday","artistName":"Foreigner","startTime":"1797425579","stopTime":"1797425794"},{"name":"Killer Queen","artistName":"Queen","startTime":"1797426315","stopTime":"1797426486"},{"name":"In The Stars","artistName":"The Rolling Stones","startTime":"1797426539","stopTime":"1797426790"}]}
+{"t":1797427388.6,"kind":"icy","title":"AD 3"}
+{"t":1797427418.5,"kind":"icy","title":"AD 4"}
+{"t":1797427448.9,"kind":"icy","title":"AD 5"}
+{"t":1797427478.5,"kind":"icy","title":"AD 6"}
+{"t":1797427498.4,"kind":"icy","title":"AD 7"}
+{"t":1797427518.4,"kind":"icy","title":"AD 8"}
+{"t":1797427548.4,"kind":"icy","title":"AD 9"}
+{"t":1797427584.8,"kind":"icy","title":"STOP ADBREAK 1"}
+{"t":1797427590.0,"kind":"icy","title":"Second Chance - Shinedown"}
+{"t":1797427664.2,"kind":"feed","now":{"name":"Second Chance","artistName":"Shinedown","startTime":"1797427640","stopTime":"1797427850","song":true},"prev":[{"name":"Killer Queen","artistName":"Queen","startTime":"1797426315","stopTime":"1797426486"},{"name":"In The Stars","artistName":"The Rolling Stones","startTime":"1797426539","stopTime":"1797426790"},{"name":"Spillways ft Joe Elliott","artistName":"Ghost","startTime":"1797426791","stopTime":"1797426976"}]}
+{"t":1797427804.6,"kind":"icy","title":""}
+{"t":1797427875.3,"kind":"feed","now":{"name":"The Planet Rock Jukebox","artistName":null,"startTime":"1797426000","stopTime":"1797429600","song":null},"prev":[{"name":"Killer Queen","artistName":"Queen","startTime":"1797426315","stopTime":"1797426486"},{"name":"In The Stars","artistName":"The Rolling Stones","startTime":"1797426539","stopTime":"1797426790"},{"name":"Spillways ft Joe Elliott","artistName":"Ghost","startTime":"1797426791","stopTime":"1797426976"}]}
+{"t":1797427928.0,"kind":"icy","title":"Run With The Fox - Yes"}
+{"t":1797427995.9,"kind":"feed","now":{"name":"Run With The Fox","artistName":"Yes","startTime":"1797427978","stopTime":"1797428216","song":true},"prev":[{"name":"Killer Queen","artistName":"Queen","startTime":"1797426315","stopTime":"1797426486"},{"name":"In The Stars","artistName":"The Rolling Stones","startTime":"1797426539","stopTime":"1797426790"},{"name":"Spillways ft Joe Elliott","artistName":"Ghost","startTime":"1797426791","stopTime":"1797426976"}]}
+{"t":1797428165.8,"kind":"icy","title":""}
+{"t":1797428177.0,"kind":"icy","title":"Working Class Man - Jimmy Barnes"}
+{"t":1797428237.0,"kind":"feed","now":{"name":"Working Class Man","artistName":"Jimmy Barnes","startTime":"1797428227","stopTime":"1797428458","song":true},"prev":[{"name":"In The Stars","artistName":"The Rolling Stones","startTime":"1797426539","stopTime":"1797426790"},{"name":"Spillways ft Joe Elliott","artistName":"Ghost","startTime":"1797426791","stopTime":"1797426976"},{"name":"Simple Man","artistName":"Lynyrd Skynyrd","startTime":"1797427022","stopTime":"1797427361"}]}
+{"t":1797428377.6,"kind":"icy","title":""}
+{"t":1797428402.5,"kind":"icy","title":"Cult Of Personality - Living Colour"}
+{"t":1797428478.2,"kind":"feed","now":{"name":"Cult Of Personality","artistName":"Living Colour","startTime":"1797428453","stopTime":"1797428736","song":true},"prev":[{"name":"Spillways ft Joe Elliott","artistName":"Ghost","startTime":"1797426791","stopTime":"1797426976"},{"name":"Simple Man","artistName":"Lynyrd Skynyrd","startTime":"1797427022","stopTime":"1797427361"},{"name":"Second Chance","artistName":"Shinedown","startTime":"1797427640","stopTime":"1797427850"}]}
+{"t":1797428682.1,"kind":"icy","title":""}
+{"t":1797428728.4,"kind":"icy","title":"AD 2"}
+{"t":1797428749.6,"kind":"feed","now":{"name":"The Planet Rock Jukebox","artistName":null,"startTime":"1797426000","stopTime":"1797429600","song":null},"prev":[{"name":"Simple Man","artistName":"Lynyrd Skynyrd","startTime":"1797427022","stopTime":"1797427361"},{"name":"Second Chance","artistName":"Shinedown","startTime":"1797427640","stopTime":"1797427850"},{"name":"Run With The Fox","artistName":"Yes","startTime":"1797427978","stopTime":"1797428216"}]}
+{"t":1797428758.4,"kind":"icy","title":"AD 3"}
+{"t":1797428787.9,"kind":"icy","title":"AD 4"}
+{"t":1797428828.3,"kind":"icy","title":"AD 5"}
+{"t":1797428848.3,"kind":"icy","title":"AD 6"}
+{"t":1797428878.3,"kind":"icy","title":"AD 7"}
+{"t":1797428909.0,"kind":"icy","title":"STOP ADBREAK 2"}
+{"t":1797428963.8,"kind":"icy","title":"Crosstown Traffic - The Jimi Hendrix Experience"}
+{"t":1797429021.1,"kind":"feed","now":{"name":"Crosstown Traffic","artistName":"The Jimi Hendrix Experience","startTime":"1797429019","stopTime":"1797429148","song":true},"prev":[{"name":"Second Chance","artistName":"Shinedown","startTime":"1797427640","stopTime":"1797427850"},{"name":"Run With The Fox","artistName":"Yes","startTime":"1797427978","stopTime":"1797428216"},{"name":"Working Class Man","artistName":"Jimmy Barnes","startTime":"1797428227","stopTime":"1797428458"}]}
+{"t":1797429090.0,"kind":"icy","title":""}
+{"t":1797429110.0,"kind":"icy","title":"House Fire - Tyler Childers"}
+{"t":1797429171.8,"kind":"feed","now":{"name":"House Fire","artistName":"Tyler Childers","startTime":"1797429165","stopTime":"1797429385","song":true},"prev":[{"name":"Second Chance","artistName":"Shinedown","startTime":"1797427640","stopTime":"1797427850"},{"name":"Run With The Fox","artistName":"Yes","startTime":"1797427978","stopTime":"1797428216"},{"name":"Working Class Man","artistName":"Jimmy Barnes","startTime":"1797428227","stopTime":"1797428458"}]}
+{"t":1797429328.6,"kind":"icy","title":""}
+{"t":1797429405.4,"kind":"icy","title":"AD 2"}
+{"t":1797429413.0,"kind":"feed","now":{"name":"The Planet Rock Jukebox","artistName":null,"startTime":"1797426000","stopTime":"1797429600","song":null},"prev":[{"name":"Second Chance","artistName":"Shinedown","startTime":"1797427640","stopTime":"1797427850"},{"name":"Run With The Fox","artistName":"Yes","startTime":"1797427978","stopTime":"1797428216"},{"name":"Working Class Man","artistName":"Jimmy Barnes","startTime":"1797428227","stopTime":"1797428458"}]}
+{"t":1797429435.3,"kind":"icy","title":"AD 3"}
+{"t":1797429465.3,"kind":"icy","title":"AD 4"}
+{"t":1797429505.3,"kind":"icy","title":"AD 5"}
+{"t":1797429535.2,"kind":"icy","title":"AD 6"}
+{"t":1797429564.8,"kind":"icy","title":"AD 7"}
+{"t":1797429585.2,"kind":"icy","title":"STOP ADBREAK 3"}
+{"t":1797429624.0,"kind":"feed","now":{"name":"Darren Redick","artistName":null,"startTime":"1797429600","stopTime":"1797444000","song":null},"prev":[{"name":"Run With The Fox","artistName":"Yes","startTime":"1797427978","stopTime":"1797428216"},{"name":"Working Class Man","artistName":"Jimmy Barnes","startTime":"1797428227","stopTime":"1797428458"},{"name":"Cult Of Personality","artistName":"Living Colour","startTime":"1797428453","stopTime":"1797428736"}]}
+{"t":1797429894.9,"kind":"icy","title":"Bark At The Moon - Ozzy Osbourne"}
+{"t":1797429955.7,"kind":"feed","now":{"name":"Bark At The Moon","artistName":"Ozzy Osbourne","startTime":"1797429950","stopTime":"1797430194","song":true},"prev":[{"name":"Working Class Man","artistName":"Jimmy Barnes","startTime":"1797428227","stopTime":"1797428458"},{"name":"Cult Of Personality","artistName":"Living Colour","startTime":"1797428453","stopTime":"1797428736"},{"name":"Crosstown Traffic","artistName":"The Jimi Hendrix Experience","startTime":"1797429019","stopTime":"1797429148"}]}
+{"t":1797430147.4,"kind":"icy","title":""}
+{"t":1797430150.2,"kind":"icy","title":"Sultans Of Swing - Dire Straits"}
+{"t":1797430196.8,"kind":"feed","now":{"name":"Darren Redick","artistName":null,"startTime":"1797429600","stopTime":"1797444000","song":null},"prev":[{"name":"Cult Of Personality","artistName":"Living Colour","startTime":"1797428453","stopTime":"1797428736"},{"name":"Crosstown Traffic","artistName":"The Jimi Hendrix Experience","startTime":"1797429019","stopTime":"1797429148"},{"name":"House Fire","artistName":"Tyler Childers","startTime":"1797429165","stopTime":"1797429385"}]}
+{"t":1797430226.9,"kind":"feed","now":{"name":"Sultans Of Swing","artistName":"Dire Straits","startTime":"1797430206","stopTime":"1797430545","song":true},"prev":[{"name":"Cult Of Personality","artistName":"Living Colour","startTime":"1797428453","stopTime":"1797428736"},{"name":"Crosstown Traffic","artistName":"The Jimi Hendrix Experience","startTime":"1797429019","stopTime":"1797429148"},{"name":"House Fire","artistName":"Tyler Childers","startTime":"1797429165","stopTime":"1797429385"}]}
+{"t":1797430489.0,"kind":"icy","title":""}
+{"t":1797430540.6,"kind":"icy","title":"You Got This - Skindred"}
+{"t":1797430558.4,"kind":"feed","now":{"name":"Darren Redick","artistName":null,"startTime":"1797429600","stopTime":"1797444000","song":null},"prev":[{"name":"Crosstown Traffic","artistName":"The Jimi Hendrix Experience","startTime":"1797429019","stopTime":"1797429148"},{"name":"House Fire","artistName":"Tyler Childers","startTime":"1797429165","stopTime":"1797429385"},{"name":"Bark At The Moon","artistName":"Ozzy Osbourne","startTime":"1797429950","stopTime":"1797430194"}]}
+{"t":1797430618.7,"kind":"feed","now":{"name":"You Got This","artistName":"Skindred","startTime":"1797430596","stopTime":"1797430806","song":true},"prev":[{"name":"Crosstown Traffic","artistName":"The Jimi Hendrix Experience","startTime":"1797429019","stopTime":"1797429148"},{"name":"House Fire","artistName":"Tyler Childers","startTime":"1797429165","stopTime":"1797429385"},{"name":"Bark At The Moon","artistName":"Ozzy Osbourne","startTime":"1797429950","stopTime":"1797430194"}]}
+{"t":1797430753.6,"kind":"icy","title":""}
+{"t":1797430756.0,"kind":"icy","title":"Mystify - Inxs"}
+{"t":1797430829.7,"kind":"feed","now":{"name":"Mystify","artistName":"Inxs","startTime":"1797430811","stopTime":"1797430999","song":true},"prev":[{"name":"House Fire","artistName":"Tyler Childers","startTime":"1797429165","stopTime":"1797429385"},{"name":"Bark At The Moon","artistName":"Ozzy Osbourne","startTime":"1797429950","stopTime":"1797430194"},{"name":"Sultans Of Swing","artistName":"Dire Straits","startTime":"1797430206","stopTime":"1797430545"}]}
+{"t":1797430946.6,"kind":"icy","title":""}
+{"t":1797430992.2,"kind":"icy","title":"AD 2"}
+{"t":1797431010.6,"kind":"feed","now":{"name":"Darren Redick","artistName":null,"startTime":"1797429600","stopTime":"1797444000","song":null},"prev":[{"name":"Bark At The Moon","artistName":"Ozzy Osbourne","startTime":"1797429950","stopTime":"1797430194"},{"name":"Sultans Of Swing","artistName":"Dire Straits","startTime":"1797430206","stopTime":"1797430545"},{"name":"You Got This","artistName":"Skindred","startTime":"1797430596","stopTime":"1797430806"}]}
+{"t":1797431012.2,"kind":"icy","title":"AD 3"}
+{"t":1797431042.1,"kind":"icy","title":"AD 4"}
+{"t":1797431082.1,"kind":"icy","title":"AD 5"}
+{"t":1797431112.0,"kind":"icy","title":"AD 6"}
+{"t":1797431142.0,"kind":"icy","title":"AD 7"}
+{"t":1797431172.0,"kind":"icy","title":"AD 8"}
+{"t":1797431202.0,"kind":"icy","title":"AD 9"}
+{"t":1797431231.5,"kind":"icy","title":"STOP ADBREAK 1"}
+{"t":1797431238.7,"kind":"icy","title":"Take Me Down - The Pretty Reckless"}
+{"t":1797431312.1,"kind":"feed","now":{"name":"Take Me Down","artistName":"The Pretty Reckless","startTime":"1797431294","stopTime":"1797431512","song":true},"prev":[{"name":"Bark At The Moon","artistName":"Ozzy Osbourne","startTime":"1797429950","stopTime":"1797430194"},{"name":"Sultans Of Swing","artistName":"Dire Straits","startTime":"1797430206","stopTime":"1797430545"},{"name":"You Got This","artistName":"Skindred","startTime":"1797430596","stopTime":"1797430806"}]}
+{"t":1797431486.9,"kind":"icy","title":""}
+{"t":1797431516.0,"kind":"icy","title":"We're Gonna Rock This Christmas - Trucker Diablo"}
+{"t":1797431523.3,"kind":"feed","now":{"name":"Darren Redick","artistName":null,"startTime":"1797429600","stopTime":"1797444000","song":null},"prev":[{"name":"Bark At The Moon","artistName":"Ozzy Osbourne","startTime":"1797429950","stopTime":"1797430194"},{"name":"Sultans Of Swing","artistName":"Dire Straits","startTime":"1797430206","stopTime":"1797430545"},{"name":"You Got This","artistName":"Skindred","startTime":"1797430596","stopTime":"1797430806"}]}
+{"t":1797431553.4,"kind":"feed","now":{"name":"We're Gonna Rock This Christmas","artistName":"Trucker Diablo","startTime":"1797431547","stopTime":"1797431780","song":true},"prev":[{"name":"Bark At The Moon","artistName":"Ozzy Osbourne","startTime":"1797429950","stopTime":"1797430194"},{"name":"Sultans Of Swing","artistName":"Dire Straits","startTime":"1797430206","stopTime":"1797430545"},{"name":"You Got This","artistName":"Skindred","startTime":"1797430596","stopTime":"1797430806"}]}
+{"t":1797431723.0,"kind":"icy","title":""}
+{"t":1797431781.0,"kind":"icy","title":"Flying Blind - Slash"}
+{"t":1797431794.7,"kind":"feed","now":{"name":"Darren Redick","artistName":null,"startTime":"1797429600","stopTime":"1797444000","song":null},"prev":[{"name":"Sultans Of Swing","artistName":"Dire Straits","startTime":"1797430206","stopTime":"1797430545"},{"name":"You Got This","artistName":"Skindred","startTime":"1797430596","stopTime":"1797430806"},{"name":"Mystify","artistName":"Inxs","startTime":"1797430811","stopTime":"1797430999"}]}
+{"t":1797431855.0,"kind":"feed","now":{"name":"Flying Blind","artistName":"Slash","startTime":"1797431836","stopTime":"1797432087","song":true},"prev":[{"name":"Sultans Of Swing","artistName":"Dire Straits","startTime":"1797430206","stopTime":"1797430545"},{"name":"You Got This","artistName":"Skindred","startTime":"1797430596","stopTime":"1797430806"},{"name":"Mystify","artistName":"Inxs","startTime":"1797430811","stopTime":"1797430999"}]}
+{"t":1797432029.9,"kind":"icy","title":""}
+{"t":1797432033.9,"kind":"icy","title":"Magic Bus - The Who"}
+{"t":1797432096.1,"kind":"feed","now":{"name":"Magic Bus","artistName":"The Who","startTime":"1797432089","stopTime":"1797432274","song":true},"prev":[{"name":"You Got This","artistName":"Skindred","startTime":"1797430596","stopTime":"1797430806"},{"name":"Mystify","artistName":"Inxs","startTime":"1797430811","stopTime":"1797430999"},{"name":"Take Me Down","artistName":"The Pretty Reckless","startTime":"1797431294","stopTime":"1797431512"}]}
+{"t":1797432224.5,"kind":"icy","title":""}
+{"t":1797432277.0,"kind":"feed","now":{"name":"Darren Redick","artistName":null,"startTime":"1797429600","stopTime":"1797444000","song":null},"prev":[{"name":"You Got This","artistName":"Skindred","startTime":"1797430596","stopTime":"1797430806"},{"name":"Mystify","artistName":"Inxs","startTime":"1797430811","stopTime":"1797430999"},{"name":"Take Me Down","artistName":"The Pretty Reckless","startTime":"1797431294","stopTime":"1797431512"}]}
+{"t":1797432289.6,"kind":"icy","title":"AD 2"}
+{"t":1797432309.7,"kind":"icy","title":"AD 3"}
+{"t":1797432329.6,"kind":"icy","title":"AD 4"}
+{"t":1797432359.6,"kind":"icy","title":"AD 5"}
+{"t":1797432399.1,"kind":"icy","title":"AD 6"}
+{"t":1797432419.5,"kind":"icy","title":"AD 7"}
+{"t":1797432449.5,"kind":"icy","title":"AD 8"}
+{"t":1797432477.9,"kind":"icy","title":"STOP ADBREAK 2"}
+{"t":1797432562.6,"kind":"icy","title":"Even Flow - Pearl Jam"}
+{"t":1797432638.8,"kind":"feed","now":{"name":"Even Flow","artistName":"Pearl Jam","startTime":"1797432618","stopTime":"1797432900","song":true},"prev":[{"name":"Take Me Down","artistName":"The Pretty Reckless","startTime":"1797431294","stopTime":"1797431512"},{"name":"We're Gonna Rock This Christmas","artistName":"Trucker Diablo","startTime":"1797431547","stopTime":"1797431780"},{"name":"Flying Blind","artistName":"Slash","startTime":"1797431836","stopTime":"1797432087"}]}
+{"t":1797432807.5,"kind":"icy","title":""}
+{"t":1797432809.1,"kind":"icy","title":"Hell Bent For Leather - Judas Priest"}
+{"t":1797432879.9,"kind":"feed","now":{"name":"Hell Bent For Leather","artistName":"Judas Priest","startTime":"1797432864","stopTime":"1797433011","song":true},"prev":[{"name":"Take Me Down","artistName":"The Pretty Reckless","startTime":"1797431294","stopTime":"1797431512"},{"name":"We're Gonna Rock This Christmas","artistName":"Trucker Diablo","startTime":"1797431547","stopTime":"1797431780"},{"name":"Flying Blind","artistName":"Slash","startTime":"1797431836","stopTime":"1797432087"}]}
+{"t":1797432963.0,"kind":"icy","title":""}
+{"t":1797433030.6,"kind":"feed","now":{"name":"Darren Redick","artistName":null,"startTime":"1797429600","stopTime":"1797444000","song":null},"prev":[{"name":"Take Me Down","artistName":"The Pretty Reckless","startTime":"1797431294","stopTime":"1797431512"},{"name":"We're Gonna Rock This Christmas","artistName":"Trucker Diablo","startTime":"1797431547","stopTime":"1797431780"},{"name":"Flying Blind","artistName":"Slash","startTime":"1797431836","stopTime":"1797432087"}]}
+{"t":1797433030.9,"kind":"icy","title":"AD 2"}
+{"t":1797433060.9,"kind":"icy","title":"AD 3"}
+{"t":1797433090.9,"kind":"icy","title":"AD 4"}
+{"t":1797433120.5,"kind":"icy","title":"AD 5"}
+{"t":1797433150.8,"kind":"icy","title":"AD 6"}
+{"t":1797433178.4,"kind":"icy","title":"STOP ADBREAK 3"}
+{"t":1797433451.7,"kind":"icy","title":"Carry On Wayward Son - Kansas"}
+{"t":1797433513.0,"kind":"feed","now":{"name":"Carry On Wayward Son","artistName":"Kansas","startTime":"1797433506","stopTime":"1797433816","song":true},"prev":[{"name":"Flying Blind","artistName":"Slash","startTime":"1797431836","stopTime":"1797432087"},{"name":"Magic Bus","artistName":"The Who","startTime":"1797432089","stopTime":"1797432274"},{"name":"Even Flow","artistName":"Pearl Jam","startTime":"1797432618","stopTime":"1797432900"}]}
+{"t":1797433764.2,"kind":"icy","title":""}
+{"t":1797433767.4,"kind":"icy","title":"Angry again - Megadeth"}
