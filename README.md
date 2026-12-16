@@ -3,7 +3,8 @@
 A [Music Assistant](https://music-assistant.io) community provider for radio stations that
 show what really plays. It finds the stations of [Radioplayer](https://radioplayer.org) by
 search, plays them from the streams Radioplayer itself lists, and asks the public Radioplayer
-feed for the artist, the title and the cover of the song on air.
+feed for the artist, the title and the cover of the song on air. It checks the feed against the
+station's own stream, so a song the feed lists but the station never airs is not shown.
 
 Most radio streams carry a title of their own, but many stations leave the last song in it
 during the adverts, the news and the talk, or only send the station name. Radioplayer is the
@@ -17,14 +18,18 @@ the programme.
   other radio stations.
 - **In step with what you hear** (Music Assistant 2.11 or later): the feed lists a song when
   the station starts it, but the stream reaches you 20 seconds to a minute later. The song
-  changes when the stream's own title says it has started. On a station whose stream titles
-  name the songs of the feed, the player then also shows how far the song is and how long it
-  lasts. HLS stations follow the feed with a fixed delay, without a progress bar; their stream
-  titles show only when the feed has nothing (below). On other stations without usable titles the
-  song follows the feed with a fixed delay too, as the exact moment is not known.
-  Once a station's stream titles have named a song of the feed, only the stream decides what
-  shows: a song the feed lists but the station never airs is not shown, and a title the feed does
-  not list yet shows as text (artist and title, no cover) until the feed lists it.
+  changes when the stream's own title says it has started. Once a station's stream titles have
+  named a song of the feed, only the stream decides what shows: a song the feed lists but the
+  station never airs is not shown, and a title the feed does not list yet shows as text (artist
+  and title, no cover) until the feed lists it. The player then also shows how far the song is
+  and how long it lasts.
+- **Until the stream confirms the feed:** a station shows its name and logo, not a song of the
+  feed that may not be on air. The first stream title that names a song of the feed confirms
+  it, usually right after the start and at the latest at the next song. The provider remembers
+  this for 7 days, also across restarts, and a station moved to another speaker keeps the song
+  it shows. A station whose stream titles never name a song is covered under Limits.
+- **HLS stations** follow the feed with a fixed delay, without a progress bar; their stream
+  titles show only when the feed has nothing (below).
 - **No progress bar when the feed's lengths are placeholders:** some stations give every song
   the same length (180 or 200 seconds, whatever plays). The song then shows without a bar and
   stays until the stream names the next one (12 minutes at most) on a station whose stream
@@ -164,7 +169,9 @@ station they no longer list, such as one added to the library earlier, is looked
 Radioplayer's older station directory instead.
 
 The provider tells Music Assistant to keep the title of the stream aside instead of showing
-it, and uses that title only while the feed fails.
+it. The provider uses that title to tell when a song starts and whether the feed's song is
+really on air, and shows it itself while the feed has nothing. Which stations their stream has
+confirmed is kept in the cache of Music Assistant, on the server.
 
 ## Limits
 
@@ -174,14 +181,18 @@ it, and uses that title only while the feed fails.
   or promise of stability; this project is not affiliated with Radioplayer and may break when they change.
   If the feed changes, the stations still play and show the title of the stream; if the
   live stations change, only own stations play.
-- The feed and the audio are not in exact sync: a new song can show some seconds early or
-  late.
-- A station is shown by its name until one of its stream titles names a song of the feed; the
-  provider remembers that proof for 7 days. A station whose stream titles never name a song
-  (an id or an advert marker only) can't be checked against the air: after a few minutes it
-  shows the song the feed lists 20 seconds ago, which may be one the station never plays, and,
-  when its lengths are placeholders, no progress bar.
+- On HLS stations and stations whose stream titles name no songs, the feed and the audio are
+  not in exact sync: a new song can show some seconds early or late.
+- A station whose stream titles never name a song (an id or an advert marker only) can't be
+  checked against the air. Once the provider has seen enough of the stream to know this, a few
+  minutes the first time and remembered for 7 days, it shows the song the feed listed 20 seconds
+  ago, which may be one the station never plays, and no progress bar when the feed's lengths
+  are placeholders.
 - Recently played lists what the feed lists, including songs a station never aired.
+- Not included, on purpose: browsing by genre (Radioplayer's categories don't follow the
+  country), podcasts (Radioplayer's are catch-up audio that expires within days, and the big
+  ones have providers of their own, such as BBC Sounds and ARD Audiothek) and recommended
+  stations (the same list for everyone in a country).
 
 ## Development
 

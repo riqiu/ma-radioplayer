@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from radioplayer import sync
+from radioplayer import helpers, sync
 from radioplayer.helpers import Item
 from radioplayer.sync import Flip, Held, names_item, shown_item
 
@@ -44,7 +44,7 @@ def _plausible(held: Held, flips: list[Flip], songs: list[Item]) -> bool:
     """Return whether a flip names the song of a hold, within the window of its kind."""
     item = held.item
     assert item is not None
-    placeholder = sync.helpers.placeholder_lengths(songs)
+    placeholder = helpers.placeholder_lengths(songs)
     end = sync._ends(songs, placeholder)[item]  # noqa: SLF001
     for flip in flips:
         if flip.time != held.flip_time or not names_item(item, flip.title):

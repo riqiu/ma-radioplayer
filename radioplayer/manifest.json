@@ -1,9 +1,9 @@
 {
   "type": "music",
   "domain": "radioplayer",
-  "stage": "alpha",
+  "stage": "beta",
   "name": "Radioplayer",
-  "description": "Radio stations from Radioplayer, found by search, browsed by letter or listed by you, showing the artist, title and cover of what plays now, and the titles the station's stream carries, and the songs they played last, from the public Radioplayer feed; a song opens the matching tracks of your other music providers.",
+  "description": "Radio stations from Radioplayer in 13 European countries: search them, browse them by country or add your own. Shows the artist, title and cover of the song on air from the public Radioplayer feed, checked against the station's own stream so songs that never air are not shown, and the songs each station played last; a song opens the matching tracks of your other music providers.",
   "codeowners": ["@riqiu"],
   "provides": ["radio"],
   "requirements": [],
