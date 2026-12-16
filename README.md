@@ -27,7 +27,9 @@ the programme.
   not list yet shows as text (artist and title, no cover) until the feed lists it.
 - **No progress bar when the feed's lengths are placeholders:** some stations give every song
   the same length (180 or 200 seconds, whatever plays). The song then shows without a bar and
-  stays until the stream names the next one, for 12 minutes at most.
+  stays until the stream names the next one (12 minutes at most) on a station whose stream
+  titles name songs; on other stations it ends when the feed lists the next song, or after twice
+  the placeholder length.
 - **Progress on Music Assistant 2.10:** the song changes when the feed lists it, and the
   player shows how far it is from the start and end the feed gives.
 - **Between songs** (adverts, news, talk): the name of the programme or the station, with its

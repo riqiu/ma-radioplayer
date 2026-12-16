@@ -538,13 +538,15 @@ class RadioplayerProvider(MusicProvider):
         session = self._session(streamdetails, elapsed_time)
         heard = enabled()
         if heard:
-            session.observe(
+            kind = session.observe(
                 streamdetails.data or {},
                 elapsed_time,
                 now,
                 time.monotonic(),
                 record=not is_hls(streamdetails),
             )
+            if kind:
+                self.logger.debug("Title %r of %s: %s", session.last_inband, ids, kind)
             # a call that comes while the last still looks for a cover adds nothing
             if session.busy:
                 return
@@ -732,7 +734,9 @@ class RadioplayerProvider(MusicProvider):
         self.logger.debug(
             "Shows %s: %s",
             streamdetails.item_id,
-            f"{metadata.artist} - {metadata.title}" if metadata else None,
+            (f"{metadata.artist} - {metadata.title}" if metadata.artist else metadata.title)
+            if metadata
+            else None,
         )
         session.last_metadata = metadata
         streamdetails.stream_metadata = metadata

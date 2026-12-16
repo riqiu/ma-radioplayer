@@ -27,8 +27,8 @@ the pure function ``shown_item``; ``Session`` holds what it needs per stream.
 
 from __future__ import annotations
 
-import logging
 import unicodedata
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
@@ -43,8 +43,6 @@ from music_assistant_models.enums import StreamType
 
 from music_assistant.controllers.streams import constants
 from music_assistant.controllers.streams.constants import STREAMDETAILS_INBAND_TITLE_KEY
-
-LOGGER = logging.getLogger(__name__)
 
 try:
     from music_assistant.controllers.streams.inband_titles import (
@@ -223,7 +221,7 @@ class Session:
         mono: float,
         *,
         record: bool = True,
-    ) -> None:
+    ) -> str | None:
         """
         Record a flip when the server hands over a new title, before anything else runs.
 
@@ -232,7 +230,9 @@ class Session:
         :param now: The time of this callback, in seconds since the epoch.
         :param mono: The monotonic clock, as the server dates the titles it read.
         :param record: False for an HLS stream: no title is taken as a flip.
+        :return: What was made of a new title (to compare the titles with the flips), else None.
         """
+        kind = None
         title = data.get(STREAMDETAILS_INBAND_TITLE_KEY)
         title = title if isinstance(title, str) and title else None
         if title != self.last_inband and title is not None:
@@ -246,9 +246,9 @@ class Session:
             if record and (first or heard):
                 self.flips.append(Flip(title, now, first))
                 self.opened = True
-            # to compare the titles of a stream with the flips taken from them
             kind = "flip, first" if first else "flip" if heard else "no flip, never heard"
-            LOGGER.debug("Title %r: %s", title, kind if record else "no flip (HLS)")
+            if not record:
+                kind = "no flip (HLS)"
         if title is not None:
             self.last_inband = title
         self.snapshot = {
@@ -256,6 +256,7 @@ class Session:
         }
         self.last_elapsed = elapsed
         del self.flips[:-10]
+        return kind
 
     def add_feed(self, events: dict[str, Any], now: float) -> None:
         """
@@ -362,7 +363,10 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
     ):
         return held
     if proven:
-        return _text_held(songs, flips, held, now, station)
+        # the flips are forgotten after FLIP_KEEP_SECONDS, a text stays up to the cap
+        if text := _text_held(songs, flips, held, now, station):
+            return text
+        return held if held and held.icy and held.text and now <= held.until else None
     return _clock_held(songs, held, now - delay, placeholder=placeholder)
 
 
@@ -454,10 +458,10 @@ def _clock_held(
 ) -> Held | None:
     """Return the song that played at a time, without a bar; the one shown while it still plays."""
     # a placeholder length is no end: a song ends when the next one listed starts
+    # (the newest, with no next one, at twice the length: more than any real song)
+    common = Counter(item.duration for item in songs).most_common(1)[0][0] if songs else 0
     ends = {
-        item: min(
-            (s.start for s in songs if s.start > item.start), default=item.start + HOLD_CAP_SECONDS
-        )
+        item: min((s.start for s in songs if s.start > item.start), default=item.start + 2 * common)
         if placeholder
         else item.stop
         for item in songs

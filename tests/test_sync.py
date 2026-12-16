@@ -260,14 +260,14 @@ def test_observe_flips() -> None:
     """A flip counts when its title waited in the server's list and was not a timeout."""
     session = Session()
     # the first title of a stream is the tune-in, whatever the list said
-    session.observe(_data(now="A - One"), 0, 1000, 500)
+    assert session.observe(_data(now="A - One"), 0, 1000, 500) == "flip, first"
     assert session.flips == [Flip("A - One", 1000, first=True)]
     # a title waits in the list, then plays
     session.observe(_data((30, 510, "B - Two")), 2, 1002, 502)
-    session.observe(_data(now="B - Two"), 30, 1030, 530)
+    assert session.observe(_data(now="B - Two"), 30, 1030, 530) == "flip"
     assert session.flips[-1] == Flip("B - Two", 1030)
     # a title the list never held: not a flip
-    session.observe(_data(now="C - Three"), 31, 1031, 531)
+    assert session.observe(_data(now="C - Three"), 31, 1031, 531) == "no flip, never heard"
     assert len(session.flips) == 2
     # a title that was applied after the wait for its position: not a flip
     session.observe(_data((90, 532, "D - Four")), 32, 1032, 532)
@@ -275,7 +275,7 @@ def test_observe_flips() -> None:
     assert len(session.flips) == 2
     # the same title again is no flip
     session.observe(_data((40, 600, "D - Four")), 34, 1034, 601)
-    session.observe(_data(now="D - Four"), 40, 1040, 610)
+    assert session.observe(_data(now="D - Four"), 40, 1040, 610) is None
     assert len(session.flips) == 2
 
 
@@ -384,7 +384,7 @@ def test_hls_records_no_flips() -> None:
     session = Session()
     session.observe(_data(now="A - One"), 0, 1000, 500, record=False)
     session.observe(_data((30, 510, "B - Two")), 2, 1002, 502, record=False)
-    session.observe(_data(now="B - Two"), 30, 1030, 530, record=False)
+    assert session.observe(_data(now="B - Two"), 30, 1030, 530, record=False) == "no flip (HLS)"
     assert session.flips == []
     assert session.last_inband == "B - Two"
 
@@ -489,6 +489,27 @@ def _title(held: Held) -> str:
     return str(shown.title)
 
 
+# when the feed listed the songs the stream named, and the title of the one it never listed
+LISTED = {
+    "Dreamer (Gussies Song)": 1797336582,
+    "Let's Spend The Night Together": 1797336784,
+    "Ain't Talkin' 'Bout Love": 1797337005,
+}
+
+
+def _assert_item_or_text(shown: list[tuple[int, Held]], since: float) -> None:
+    """Check that a listed song shows as the feed's song from the moment it is listed."""
+    seen = set()
+    for t, held in shown:
+        title = _title(held)
+        seen.add(title)
+        if title in LISTED and t >= max(LISTED[title], since):
+            assert held.item is not None, (t, title)
+        if title == "Deutschland":
+            assert held.item is None
+    assert {*LISTED, "Deutschland"} <= seen or since > 1797336000
+
+
 UNAIRED = {"Poison", "No Matter What", "Back In A Minute", "Stuck In The Middle With You"}
 
 
@@ -508,7 +529,7 @@ def test_bruce_replay_proven_start() -> None:
     ]
     # the lengths are placeholders: no bar; Rammstein was never listed, so it is text only
     assert all(held.heard is None for _, held in shown)
-    assert [h.item is None for _, h in shown if _title(h) == "Deutschland"]
+    _assert_item_or_text(shown, 1797336000)
     assert session.proven
     # Van Halen stays past its fake end (3 min after it started playing)
     flip = 1797336968.1 + 5
@@ -522,6 +543,7 @@ def test_bruce_replay_unproven_start() -> None:
     assert proven_at > 1797336500
     assert "Poison" in {_title(h) for t, h in shown if t < proven_at}
     assert not UNAIRED & {_title(h) for t, h in shown if t >= proven_at}
+    _assert_item_or_text([(t, h) for t, h in shown if t >= proven_at], proven_at)
 
 
 def _song(title: str, artist: str, start: float, stop: float) -> Item:
@@ -551,6 +573,16 @@ def test_hold_ending_rule() -> None:
         held = shown_item([one], flips, held, again + 1, 20, proven=True)
         assert held is not None
         assert (held.item, held.text) == (None, "AD - Buy Now")
+    # a re-flip inside the window names the song before: it is not held again either
+    refl = [Flip("ART - Song One", 1010), Flip("AD - Buy Now", 1050)]
+    held = shown_item([one], refl[:1], None, 1011, 20, proven=True)
+    held = shown_item([one], refl, held, 1051, 20, proven=True)
+    assert held is not None
+    assert held.text == "AD - Buy Now"
+    refl.append(Flip("ART - Song One", 1100))
+    held = shown_item([one], refl, held, 1101, 20, proven=True)
+    assert held is not None
+    assert (held.item, held.text, held.last_item) == (None, "AD - Buy Now", one)
     # the station's name and an empty title are no song flips: the song stays
     other = shown_item([one], [flips[0], Flip("Bruce", 1100)], None, 1101, 20, proven=True)
     assert other is not None
@@ -595,8 +627,52 @@ def test_placeholder_lengths_have_no_bar() -> None:
     )
     # the song is still shown after its fake end
     assert shown_item(songs, [flip], held, flip.time + 300, 20, proven=True) == held
-    # the clock ends a song where the next one is listed, and the newest at the cap
+    # the clock ends a song where the next one is listed, the newest at twice the length
     assert shown_item(songs, [], None, 1000 + 190, 20) is not None
-    newest = shown_item(songs, [], None, 1000 + 540 + 400 + 20, 20)
+    newest = shown_item(songs, [], None, 1540 + 350 + 20, 20)
     assert newest is not None
     assert newest.item == songs[3]
+    assert shown_item(songs, [], newest, 1540 + 370 + 20, 20) is None
+
+
+def test_text_stays_after_its_flip_is_forgotten() -> None:
+    """The flips are dropped after 180 s; a text stays to the cap, or to a newer song flip."""
+    raw = {"song": True, "name": "Song One", "artistName": "ART", "startTime": "1000"}
+    feed = {"results": {"now": {**raw, "stopTime": "1200"}}}
+    session = Session()
+    session.flips = [Flip("ART - Song One", 1010)]
+    for now in range(1011, 1401 + sync.HOLD_CAP_SECONDS + 30, 10):
+        if now == 1101:
+            session.flips.append(Flip("AD - Buy Now", 1100))
+        if now == 1401:
+            session.flips.append(Flip("OTHER - New Song", 1401))
+        session.add_feed(feed, now)
+        held = shown_item(
+            session.timeline.values(), session.flips, session.held, now, 20, proven=True
+        )
+        if held:
+            session.held = held
+        shown = held.text if held else None
+        if now < 1100:
+            assert held is not None
+            assert held.item is not None
+        elif now < 1401:
+            assert shown == "AD - Buy Now", now
+        elif now <= 1401 + sync.HOLD_CAP_SECONDS:
+            assert shown == "OTHER - New Song", now
+        else:
+            assert held is None, now
+    assert session.flips == []  # the flips are long forgotten
+
+
+def test_clock_keeps_the_flips_to_weigh_again() -> None:
+    """A flip before an unaired entry the clock showed still names the real song listed later."""
+    flip = Flip("ART - Real", 2000)
+    ghost = _song("Ghost", "ART", 2005, 2195)
+    real = _song("Real", "ART", 2020, 2200)
+    held = shown_item([ghost], [flip], None, 2026, 20)
+    assert held is not None
+    assert (held.item, held.icy) == (ghost, False)
+    held = shown_item([ghost, real], [flip], held, 2031, 20)
+    assert held is not None
+    assert (held.item, held.icy, held.heard) == (real, True, 2000)
