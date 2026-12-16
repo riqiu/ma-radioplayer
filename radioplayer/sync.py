@@ -445,8 +445,12 @@ def _text_held(
             break
         if not _song_flip(flip, station) or _match(songs, flip):
             continue
-        # the song before again, after a title that named none, is no new song
-        if last and names_item(last, flip.title):
+        # the song before again, after a title that named none, is no new song; nor is an
+        # earlier song of the feed sent again (a stale title)
+        if last and (
+            names_item(last, flip.title)
+            or any(i.start < last.start and names_item(i, flip.title) for i in songs)
+        ):
             continue
         until = flip.time + HOLD_CAP_SECONDS
         return Held(None, None, until, icy=True, text=flip.title, flip_time=floor, last_item=last)
@@ -458,7 +462,8 @@ def _clock_held(
 ) -> Held | None:
     """Return the song that played at a time, without a bar; the one shown while it still plays."""
     # a placeholder length is no end: a song ends when the next one listed starts
-    # (the newest, with no next one, at twice the length: more than any real song)
+    # (the newest, with no next one, at twice the length: past a song of the placeholder
+    # length, a guess for the short placeholders some stations send)
     common = Counter(item.duration for item in songs).most_common(1)[0][0] if songs else 0
     ends = {
         item: min((s.start for s in songs if s.start > item.start), default=item.start + 2 * common)

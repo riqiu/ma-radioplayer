@@ -550,6 +550,22 @@ def _song(title: str, artist: str, start: float, stop: float) -> Item:
     return Item(start, stop, title, artist, None)
 
 
+def test_stale_title_shows_no_text_after_the_hold() -> None:
+    """A title of an earlier song sent again neither ends a hold nor shows as text after it."""
+    one = _song("Song One", "ART", 1000, 1200)
+    two = _song("Song Two", "ART", 1200, 1400)
+    flips = [Flip("ART - Song Two", 1210)]
+    held = shown_item([one, two], flips, None, 1211, 20, proven=True)
+    assert held is not None
+    assert held.item == two
+    flips.append(Flip("ART - Song One", 1300))
+    held = shown_item([one, two], flips, held, 1301, 20, proven=True)
+    assert held is not None
+    assert held.item == two
+    # the hold of song two ends at 1420: nothing to show, not the stale title
+    assert shown_item([one, two], flips, held, 1425, 20, proven=True) is None
+
+
 def test_hold_ending_rule() -> None:
     """On a proven station a newer song flip ends the hold and shows as text until it is listed."""
     one = _song("Song One", "ART", 1000, 1200)
