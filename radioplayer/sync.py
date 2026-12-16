@@ -135,6 +135,10 @@ UNPROVABLE_SONGS: Final[int] = 2
 # or when no flip proved it in this long, and this many song flips named nothing
 UNPROVABLE_WAIT_SECONDS: Final[int] = 360
 UNPROVABLE_UNMATCHED: Final[int] = 2
+# the flips that named nothing are this far apart: two adverts of one break are one
+UNPROVABLE_APART_SECONDS: Final[int] = 120
+# a song flip that was never judged (the feed never moved on) is forgotten after this
+PENDING_SECONDS: Final[int] = 900
 # a song flip that named nothing is judged this long after it: the feed may list the song late
 FLIP_JUDGED_SECONDS: Final[int] = MAX_FEED_LAG_SECONDS
 
@@ -553,7 +557,8 @@ class Proof:
     A station is unprovable when its titles name no artist (three different ones over four
     minutes) while the feed moved past two songs it timed; the provider remembers that and any
     proof. Without the two songs, or when two song flips named nothing in six minutes while the
-    feed answered, it holds for this run only. Any later match proves the station.
+    feed answered, it holds for this run only. Any later match proves the station. All counters
+    are per station and per run of the server, whichever streams of it play.
     """
 
     state: str = UNKNOWN
@@ -563,9 +568,12 @@ class Proof:
     cached: bool = False
     began: float | None = None
     matched_at: float = 0.0
-    # the flips up to this time are counted, those in this set judged
+    # the flips up to this time are counted
     counted: float = 0.0
-    judged: set[float] = field(default_factory=set)
+    # song flips waiting to be judged, by title and time (to 5 s): streams of one station
+    # that heard the same title collapse into one
+    pending: dict[tuple[str, int], Flip] = field(default_factory=dict)
+    last_unmatched: float = -UNPROVABLE_APART_SECONDS
     titles: set[str] = field(default_factory=set)
     titles_from: float = 0.0
     titles_to: float = 0.0
@@ -609,7 +617,7 @@ class Proof:
             if flip.time > self.counted:
                 self._count(flip, station)
         self.counted = max([self.counted, *(f.time for f in flips)])
-        self._judge(flips, timeline, now, station)
+        self._judge(timeline, now)
         if self.state == UNKNOWN and (
             now - self.began >= UNPROVABLE_WAIT_SECONDS and self.unmatched >= UNPROVABLE_UNMATCHED
         ):
@@ -623,18 +631,21 @@ class Proof:
             if len(self.passed) >= UNPROVABLE_SONGS and not self.cached:
                 self.dirty = self.cached = True
 
-    def _judge(self, flips: Sequence[Flip], timeline: list[Item], now: float, station: str) -> None:
+    def _judge(self, timeline: list[Item], now: float) -> None:
         """Count the song flips that named nothing, each once, when the feed had time and moved on."""
-        for flip in flips:
-            if (
-                flip.time not in self.judged
-                and now >= flip.time + FLIP_JUDGED_SECONDS
-                and any(i.start > flip.time for i in timeline)
+        for key, flip in sorted(self.pending.items(), key=lambda e: e[1].time):
+            if now - flip.time > PENDING_SECONDS:
+                del self.pending[key]
+            elif now >= flip.time + FLIP_JUDGED_SECONDS and any(
+                i.start > flip.time for i in timeline
             ):
-                self.judged.add(flip.time)
-                if _song_flip(flip, station) and _match(timeline, flip) is None:
+                del self.pending[key]
+                if (
+                    _match(timeline, flip) is None
+                    and flip.time - self.last_unmatched >= UNPROVABLE_APART_SECONDS
+                ):
                     self.unmatched += 1
-        self.judged &= {f.time for f in flips}
+                    self.last_unmatched = flip.time
 
     def _count(self, flip: Flip, station: str) -> None:
         """Count a title: with an artist, or one of the different ones without."""
@@ -642,6 +653,8 @@ class Proof:
         # an id such as 17537 - 15706 has no artist either
         if shown is not None and shown.artist and any(c.isalpha() for c in shown.artist):
             self.with_artist = True
+            if not flip.first and _song_flip(flip, station):
+                self.pending[_key(flip.title), int(flip.time // 5)] = flip
             return
         if not self.titles:
             self.titles_from = flip.time

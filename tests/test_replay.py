@@ -88,10 +88,12 @@ def replay(  # noqa: C901, PLR0912, PLR0915 - one loop that mirrors the provider
                 # the title of the song that plays on is lost; the later ones arrive
                 session = Session().carry(session, t)
             else:
-                # the proof is remembered; the stream names the song playing, the feed answers
+                # the proof is remembered; the stream names the song playing (unless the title
+                # is lost, as on a move), the feed answers
                 session, proof = Session(), Proof(state=sync.PROVEN)
                 playing = [f for f in flips if f.time <= t][-1]
-                session.flips.append(Flip(playing.title, t + 1, first=True))
+                if move == "restart":
+                    session.flips.append(Flip(playing.title, t + 1, first=True))
                 session.add_feed(answers[-1], t)
         while i < len(events) and events[i][0] <= t:
             _, kind, row = events[i]
@@ -164,8 +166,9 @@ def test_replay_speaker_move(name: str) -> None:
     assert result.proof_after is not None
 
 
+@pytest.mark.parametrize("move", ["restart", "restart_lost_title"])
 @pytest.mark.parametrize("name", RECORDING_NAMES)
-def test_replay_restart_of_the_server(name: str) -> None:
+def test_replay_restart_of_the_server(name: str, move: str) -> None:
     """After a restart the proof is remembered: no queued song shows before the stream names one."""
-    result = replay(RECORDINGS / f"{name}.jsonl", move="restart", at=_middle)
+    result = replay(RECORDINGS / f"{name}.jsonl", move=move, at=_middle)
     assert result.wrong == 0, result.wrongs

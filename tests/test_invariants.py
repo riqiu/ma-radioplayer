@@ -85,5 +85,7 @@ def test_a_song_is_shown_only_when_a_flip_named_it(proven: bool) -> None:  # noq
                 if taken != (held.flip_time, held.item):
                     taken = (held.flip_time, held.item)
                     assert _plausible(held, known, listed), (case, now, held, known, listed)
+                    newest = [f for f in known if f.time <= held.flip_time][-1]
+                    assert names_item(held.item, newest.title), (case, now, held, newest)
             elif now <= held.until:
                 assert held.text in {f.title for f in known}, (case, now, held)

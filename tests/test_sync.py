@@ -781,12 +781,18 @@ def test_clock_keeps_the_flips_to_weigh_again() -> None:
 
 
 def _run(
-    proof: Proof, flips: list[Flip], songs: list[Item], to: int, station: str = "Radio X"
+    proof: Proof,
+    flips: list[Flip],
+    songs: list[Item],
+    to: int,
+    *,
+    station: str = "Radio X",
+    keep: float = 1e9,
 ) -> Held | None:
     """Drive a proof every 10 s from 1000 like the provider: what is known by then, no flips lost."""
     held = None
     for now in range(1000, to + 1, 10):
-        known = [f for f in flips if f.time <= now]
+        known = [f for f in flips if f.time <= now < f.time + keep]
         listed = [s for s in songs if s.start <= now]
         held = (
             shown_item(
@@ -878,11 +884,11 @@ def test_news_without_song_titles_is_not_unprovable() -> None:
 def test_unmatched_song_flips_make_it_unprovable_for_this_run() -> None:
     """Two song flips that the feed, listing later songs, never named: after 6 minutes."""
     proof = Proof()
-    flips = [Flip("A - Never Listed", 1100), Flip("B - Never Listed Either", 1200)]
+    flips = [Flip("A - Never Listed", 1100), Flip("B - Never Listed Either", 1250)]
     _run(proof, flips, _queue(), 1150)
     # a flip is judged a minute after it came
     assert proof.unmatched == 0
-    _run(proof, flips, _queue(), 1300)
+    _run(proof, flips, _queue(), 1320)
     assert proof.unmatched == 2
     assert proof.state == sync.UNKNOWN
     held = _run(proof, flips, _queue(), 1370)
@@ -896,6 +902,38 @@ def test_unmatched_song_flips_make_it_unprovable_for_this_run() -> None:
     flips.append(Flip("ART - Queued 4", 1450))
     _run(proof, flips, _queue(), 1460)
     assert (proof.state, proof.dirty) == (sync.PROVEN, True)
+
+
+def test_streams_of_a_station_do_not_count_a_flip_twice() -> None:
+    """Two sessions alternate on one proof, each hearing the same title: it counts once."""
+    proof = Proof()
+    one, other = [Flip("A - Never Listed", 1100)], [Flip("A - Never Listed", 1101)]
+    songs = _queue(8)
+    for now in range(1000, 1700, 10):
+        for flips in (one, other):
+            known = [f for f in flips if f.time <= now]
+            proof.update(known, [s for s in songs if s.start <= now], None, now, "Radio X")
+    assert proof.unmatched == 1
+    assert proof.state == sync.UNKNOWN
+
+
+def test_a_long_song_flip_is_judged_after_the_session_forgot_it() -> None:
+    """The session drops a flip after 180 s; a song of 5 minutes is still judged when the next is listed."""
+    proof = Proof()
+    songs = [_song("Long", "ART", 1000, 1400), _song("Next", "ART", 1400, 1600)]
+    _run(proof, [Flip("A - Never Listed", 1100)], songs, 1390, keep=180)
+    assert proof.unmatched == 0
+    _run(proof, [Flip("A - Never Listed", 1100)], songs, 1410, keep=180)
+    assert proof.unmatched == 1
+
+
+def test_two_adverts_of_one_break_do_not_trip() -> None:
+    """Adverts titled Brand - Slogan are song flips that name nothing, but a break is one."""
+    proof = Proof()
+    flips = [Flip("Brand - Slogan", 1100), Flip("Other - Slogan Two", 1180)]
+    _run(proof, flips, _queue(8), 1500)
+    assert proof.unmatched == 1
+    assert proof.state == sync.UNKNOWN
 
 
 def test_proof_is_loaded_from_what_was_remembered() -> None:
