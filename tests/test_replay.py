@@ -38,6 +38,9 @@ class Result:
     blank: float = 0
     # seconds from the first call to the proof, None when never proven
     proof_after: float | None = None
+    # seconds from the first call to the moment the station became unprovable, and its last state
+    unprovable_after: float | None = None
+    final: str = sync.UNKNOWN
     shown: Counter[str] = field(default_factory=Counter)
     wrongs: list[tuple[float, str, str]] = field(default_factory=list)
 
@@ -121,9 +124,12 @@ def replay(  # noqa: C901, PLR0912, PLR0915 - one loop that mirrors the provider
         if proof.state == sync.PROVEN and result.proof_after is None:
             result.proof_after = t - start
         truth = next((f.title for f in reversed(flips) if f.time <= t), "")
-        names_song = (m := helpers.split_stream_title(truth, station)) is not None and bool(
-            m.artist
+        # an id such as 287815 - 404954 names no song
+        names_song = (m := helpers.split_stream_title(truth, station)) is not None and any(
+            c.isalpha() for c in m.artist or ""
         )
+        if proof.state == sync.UNPROVABLE and result.unprovable_after is None:
+            result.unprovable_after = t - start
         if held and held.item is not None:
             bad = names_song and not sync.names_item(held.item, truth)
             result.shown[held.item.title] += TICK
@@ -137,6 +143,7 @@ def replay(  # noqa: C901, PLR0912, PLR0915 - one loop that mirrors the provider
             result.wrong += TICK
             result.wrongs.append((t - start, str(held and (held.item or held.text)), truth))
         t += TICK
+    result.final = proof.state
     return result
 
 
@@ -172,3 +179,20 @@ def test_replay_restart_of_the_server(name: str, move: str) -> None:
     """After a restart the proof is remembered: no queued song shows before the stream names one."""
     result = replay(RECORDINGS / f"{name}.jsonl", move=move, at=_middle)
     assert result.wrong == 0, result.wrongs
+
+
+# stations whose titles are ids (287815 - 404954): never proven, the clock after a few minutes
+UNPROVABLE_NAMES = ["nrj_hits"]
+
+
+@pytest.mark.parametrize("name", UNPROVABLE_NAMES)
+def test_replay_station_with_numeric_titles(name: str) -> None:
+    """Titles that are ids never name a song: nothing shows, then the clock; never a wrong song."""
+    result = replay(RECORDINGS / f"{name}.jsonl")
+    assert result.proof_after is None
+    assert result.final == sync.UNPROVABLE
+    assert result.unprovable_after is not None
+    assert result.unprovable_after <= 2 * sync.UNPROVABLE_SPAN_SECONDS
+    assert result.wrong == 0, result.wrongs
+    # the clock shows songs after the way out
+    assert result.shown
