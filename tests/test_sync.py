@@ -131,12 +131,17 @@ def test_tune_in_has_no_bar(songs: list[Item]) -> None:
 
 
 def test_flip_rules(songs: list[Item]) -> None:
-    """A flip names a song only when it came 3 to 150 s after its start."""
+    """A flip names a song from 60 s before the feed lists it to 150 s after its start."""
     # a flip outside the bounds names nothing: only the clock shows a song
-    for at in (2, 151):
+    for at in (-61, 151):
         held = shown_item(songs, [Flip(IN_TUBEWAY, TUBEWAY + at)], None, TUBEWAY + at + 1, 20)
         assert held is not None
         assert not held.icy
+    # a flip inside them names it, also one that came before the song was listed
+    for at in (-60, 2, 150):
+        held = shown_item(songs, [Flip(IN_TUBEWAY, TUBEWAY + at)], None, TUBEWAY + at + 1, 20)
+        assert held is not None
+        assert (held.item, held.icy) == (songs[-1], True)
     # two songs named by the title: the latest that started before the flip
     twice = [
         *songs,
@@ -171,11 +176,13 @@ def test_rotation_keeps_the_bar(songs: list[Item]) -> None:
 def test_late_listing_keeps_the_flip_time() -> None:
     """A flip before the feed lists the song names it later, with the time of the flip."""
     flip = Flip("Haddaway - What is love", 1796762977 + 40)
-    assert shown_item([], [flip], None, 1796762977 + 55, 20) is None
+    held = shown_item([], [flip], None, 1796762977 + 55, 20)
+    assert held is None
     listed = [i for i in timed_items(_feed("beat")) if i.title == "What is love"]
-    held = shown_item(listed, [flip], None, 1796762977 + 60, 20)
-    assert held is not None
-    assert held.heard == flip.time
+    for now in (60, 70, 100):
+        held = shown_item(listed, [flip], held, 1796762977 + now, 20)
+        assert held is not None
+        assert (held.item, held.heard) == (listed[0], flip.time)
 
 
 def test_unproven_station_follows_the_clock(songs: list[Item]) -> None:
@@ -421,16 +428,175 @@ def test_first_accepted_title_is_the_tune_in() -> None:
 
 
 def test_old_flip_does_not_return_after_the_hold() -> None:
-    """On a proven station, a song the clock chose after a hold is not replaced by an old flip."""
+    """A song the clock chose after a hold is not replaced by an old flip; a proven station has no clock."""
     s1 = Item(1000, 1200, "Song One", "ART", None)
     s2 = Item(1200, 1500, "Song Two", "ART", None)
     jingle = Item(1300, 1315, "Jingle", "STATION", None)
     flip = Flip("ART - Song One", 1010)
-    held = shown_item([s1], [flip], None, 1011, 20, proven=True)
+    held = shown_item([s1], [flip], None, 1011, 20)
     # the hold ends at 1210; the clock then shows song two, while the old flip is still kept
     timeline = [s1, s2, jingle]
-    held = shown_item(timeline, [flip], held, 1230, 20, proven=True)
+    # a proven station has no clock: the stream did not name song two, so it is not shown
+    assert shown_item(timeline, [flip], held, 1230, 20, proven=True) is None
+    held = shown_item(timeline, [flip], held, 1230, 20)
     assert held is not None
     assert (held.item, held.icy) == (s2, False)
     for now in (1325, 1340):
-        assert shown_item(timeline, [flip], held, now, 20, proven=True) == held
+        assert shown_item(timeline, [flip], held, now, 20) == held
+
+
+def _replay(
+    first_at: float, shift: float = 5, end: float = 1797337260
+) -> tuple[list[tuple[int, Held]], Session]:
+    """
+    Replay the Bruce capture of 12-15: the feed answers and the stream titles as they came.
+
+    The first title is the tune-in at ``first_at``; the others are heard ``shift`` seconds
+    after the stream carried them. Returns what was shown each second and the session.
+    """
+    recording = _feed("bruce_1215")
+    answers = list(recording["feed"])
+    titles = [Flip(i["title"], i["t"] + shift) for i in recording["icy"]]
+    titles[0] = Flip(titles[0].title, first_at, first=True)
+    session, shown = Session(), []
+    for now in range(int(answers[0]["t"]), int(end)):
+        while answers and answers[0]["t"] <= now:
+            session.add_feed({"results": {"now": answers.pop(0)["now"]}}, now)
+        while titles and titles[0].time <= now:
+            session.flips.append(titles.pop(0))
+        held = shown_item(
+            session.timeline.values(),
+            session.flips,
+            session.held,
+            now,
+            20,
+            proven=session.proven,
+            station="Bruce",
+        )
+        if held:
+            session.held = held
+            session.proven = session.proven or (held.icy and held.item is not None)
+            shown.append((now, held))
+    return shown, session
+
+
+def _title(held: Held) -> str:
+    """Return the title that is shown, from the song or from the text."""
+    if held.item:
+        return held.item.title
+    shown = sync.metadata_of(held, 0, "Bruce")
+    assert shown is not None
+    return str(shown.title)
+
+
+UNAIRED = {"Poison", "No Matter What", "Back In A Minute", "Stuck In The Middle With You"}
+
+
+def test_bruce_replay_proven_start() -> None:
+    """The stream decides: songs the feed lists but the station never aired are not shown."""
+    shown, session = _replay(first_at=1797336483)
+    order: list[str] = []
+    for _, held in shown:
+        if not order or order[-1] != _title(held):
+            order.append(_title(held))
+    assert order == [
+        "Better Days",
+        "Dreamer (Gussies Song)",
+        "Let's Spend The Night Together",
+        "Ain't Talkin' 'Bout Love",
+        "Deutschland",
+    ]
+    # the lengths are placeholders: no bar; Rammstein was never listed, so it is text only
+    assert all(held.heard is None for _, held in shown)
+    assert [h.item is None for _, h in shown if _title(h) == "Deutschland"]
+    assert session.proven
+    # Van Halen stays past its fake end (3 min after it started playing)
+    flip = 1797336968.1 + 5
+    assert any(_title(h) == "Ain't Talkin' 'Bout Love" for t, h in shown if t >= flip + 210)
+
+
+def test_bruce_replay_unproven_start() -> None:
+    """A station proven late may show an unaired song before; once proven, never again."""
+    shown, _ = _replay(first_at=1797336488)
+    proven_at = next(t for t, h in shown if h.icy and h.item)
+    assert proven_at > 1797336500
+    assert "Poison" in {_title(h) for t, h in shown if t < proven_at}
+    assert not UNAIRED & {_title(h) for t, h in shown if t >= proven_at}
+
+
+def _song(title: str, artist: str, start: float, stop: float) -> Item:
+    return Item(start, stop, title, artist, None)
+
+
+def test_hold_ending_rule() -> None:
+    """On a proven station a newer song flip ends the hold and shows as text until it is listed."""
+    one = _song("Song One", "ART", 1000, 1200)
+    flips = [Flip("ART - Song One", 1010)]
+    held = shown_item([one], flips, None, 1011, 20, proven=True)
+    assert held is not None
+    assert held.item == one
+    # (i) a newer song flip the feed does not list yet: its text
+    flips.append(Flip("AD - Buy Now", 1100))
+    held = shown_item([one], flips, held, 1101, 20, proven=True)
+    assert held is not None
+    assert (held.item, held.text, held.heard) == (None, "AD - Buy Now", None)
+    # (ii) a newer one still: the newest text
+    flips.append(Flip("OTHER - New Song", 1150))
+    held = shown_item([one], flips, held, 1151, 20, proven=True)
+    assert held is not None
+    assert held.text == "OTHER - New Song"
+    # (iii) the song before again, listed or not, is not held again as new
+    for again in (1160, 1200):
+        flips = [*flips[:2], Flip("ART - Song One", again)]
+        held = shown_item([one], flips, held, again + 1, 20, proven=True)
+        assert held is not None
+        assert (held.item, held.text) == (None, "AD - Buy Now")
+    # the station's name and an empty title are no song flips: the song stays
+    other = shown_item([one], [flips[0], Flip("Bruce", 1100)], None, 1101, 20, proven=True)
+    assert other is not None
+    assert other.item == one
+
+
+@pytest.mark.parametrize("shift", [0, 5, 15])
+def test_stream_ahead_of_the_feed(shift: float) -> None:
+    """A flip before the feed lists the song names it later, with a bar from the flip."""
+    first = _song("Song A", "ART", 1000, 1200)
+    second = _song("Song B", "ART", 1230, 1420)
+    flip = Flip("ART - Song B", 1210 + shift)
+    # meanwhile the clock shows the song before
+    held = shown_item([first], [], None, 1219, 20)
+    assert held is not None
+    assert (held.item, held.icy) == (first, False)
+    held = shown_item([first, second], [flip], held, 1235 + shift, 20)
+    assert held is not None
+    assert (held.item, held.heard, held.icy) == (second, flip.time, True)
+
+
+def test_proven_station_skips_a_song_the_stream_never_named() -> None:
+    """After the hold nothing is shown, not the song the feed lists next."""
+    one = _song("Song One", "ART", 1000, 1200)
+    two = _song("Song Two", "ART", 1200, 1400)
+    flip = Flip("ART - Song One", 1010)
+    held = shown_item([one, two], [flip], None, 1011, 20, proven=True)
+    for now in (1225, 1250, 1300):
+        assert shown_item([one, two], [flip], held, now, 20, proven=True) is None
+
+
+def test_placeholder_lengths_have_no_bar() -> None:
+    """A flip on a timeline of one length gives no bar and a hold up to the cap."""
+    songs = [_song(f"Song {n}", "ART", 1000 + 180 * n, 1180 + 180 * n) for n in range(4)]
+    flip = Flip("ART - Song 3", 1000 + 540 + 5)
+    held = shown_item(songs, [flip], None, flip.time + 1, 20)
+    assert held is not None
+    assert (held.item, held.heard, held.until) == (
+        songs[3],
+        None,
+        flip.time + sync.HOLD_CAP_SECONDS,
+    )
+    # the song is still shown after its fake end
+    assert shown_item(songs, [flip], held, flip.time + 300, 20, proven=True) == held
+    # the clock ends a song where the next one is listed, and the newest at the cap
+    assert shown_item(songs, [], None, 1000 + 190, 20) is not None
+    newest = shown_item(songs, [], None, 1000 + 540 + 400 + 20, 20)
+    assert newest is not None
+    assert newest.item == songs[3]

@@ -915,6 +915,7 @@ def _heard_song(
         now,
         delay_of(streamdetails),
         proven=session.proven,
+        station=station,
     )
     if held:
         session.held = held

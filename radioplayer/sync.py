@@ -7,13 +7,19 @@ module decides which song to show, from three paths:
 
 1. The server hands over the title in the stream at the moment the listener hears it (a
    flip). When such a title names a song of the feed, the station is proven: that song is
-   shown from the flip on, with a progress bar that starts at the flip.
+   shown from the flip on, with a progress bar that starts at the flip. A song the feed lists
+   up to a minute after the flip still matches. On a proven station only the stream decides:
+   a song the feed lists but the stream never names is not shown, and a title the feed does
+   not list yet is shown as text. When the feed gives (nearly) every song the same length,
+   that length is a placeholder: there is no progress bar and the song stays until the next
+   title.
 2. A stream of HLS always takes the clock: the song of the feed that was playing some seconds
    ago is shown, from the start the server's player has behind the live edge. Its stream titles
    (the provider reads them) never name a song here, as they run too far behind to be trusted;
    they only serve the feed-down fallback.
 3. Anything else shows the song of the feed that was playing 20 seconds ago, and becomes
-   path 1 as soon as a flip names a song.
+   path 1 as soon as a flip names a song. Before that, such a station may show a song the
+   feed lists but the station never airs.
 
 Only path 1 knows when the song starts, so only path 1 has a progress bar. The decision is
 the pure function ``shown_item``; ``Session`` holds what it needs per stream.
@@ -65,16 +71,17 @@ DEFAULT_DELAY_SECONDS: Final[int] = 20
 HLS_START_SECONDS: Final[int] = 23
 # the live edge of an HLS stream is itself behind the feed; measured on the VRT streams
 HLS_EDGE_SECONDS: Final[int] = 24
-# a flip names a song that started this long before it: any less is the feed running late
-# on its own clock, any more is a title the station sent long after the song began
-MIN_FLIP_AGE_SECONDS: Final[int] = 3
+# a flip names a song that started up to this long after it: any more is a title the station
+# sent long after the song began
 MAX_FLIP_AGE_SECONDS: Final[int] = 150
+# a flip names a song the feed lists up to this long after the flip: a stream ahead of the feed
+MAX_FEED_LAG_SECONDS: Final[int] = 60
 # a flip that names no song yet waits this long for the feed to list it
 FLIP_KEEP_SECONDS: Final[int] = 180
 # a shown song stays after its end by this much, so the next flip decides when it goes
 HOLD_EXTRA_SECONDS: Final[int] = 10
-# a title that names no song, on a proven station, is shown as text for this long
-TEXT_SECONDS: Final[int] = 60
+# a song or text shown from a flip, when the lengths of the feed are placeholders, stays this long
+HOLD_CAP_SECONDS: Final[int] = 720
 # a title this short is found in too many texts to name a song without its artist
 MIN_TITLE_LENGTH: Final[int] = 4
 # the title of a stream that was heard before the stream was this old is the tune-in
@@ -131,7 +138,10 @@ class Held:
     # shown because of a flip (path 1), not because of the clock
     icy: bool = False
     text: str | None = None
+    # the time of the last flip that named a song; later flips are weighed again
     flip_time: float = 0.0
+    # the last song a flip named, kept while its text is shown
+    last_item: Item | None = None
 
 
 @dataclass
@@ -290,11 +300,11 @@ def names_item(item: Item, text: str) -> bool:
 
 
 def _match(timeline: Sequence[Item], flip: Flip) -> Item | None:
-    """Return the song a flip names: the latest that started shortly before it."""
+    """Return the song a flip names: the latest that started shortly before it, or just after."""
     found = [
         item
         for item in timeline
-        if MIN_FLIP_AGE_SECONDS <= flip.time - item.start <= MAX_FLIP_AGE_SECONDS
+        if -MAX_FEED_LAG_SECONDS <= flip.time - item.start <= MAX_FLIP_AGE_SECONDS
         and names_item(item, flip.title)
     ]
     return max(found, key=lambda item: item.start, default=None)
@@ -308,16 +318,23 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
     delay: float,
     *,
     proven: bool = False,
+    station: str = "",
 ) -> Held | None:
     """
     Return what to show now, or None when the feed's own non-song item or the station should.
 
     A song named by a flip is shown from the flip until its end plus a margin, and only a
-    different song named by a later flip, or the end of the margin, replaces it. Without
-    a flip the song that played ``delay`` seconds ago is shown, without a progress bar.
-    Nothing ever steps back to an earlier song than the one shown. When the hold of a song
-    ends, the clock shows the song that plays then, not the station: a deliberate choice, as a
-    station that sends no title for a while still plays the song the feed lists.
+    different song named by a later flip, or the end of the margin, replaces it. Nothing ever
+    steps back to an earlier song than the one shown. Without a flip, on a station that is
+    not proven, the song that played ``delay`` seconds ago is shown, without a progress bar.
+
+    On a proven station the stream's title decides: a song flip that names neither the shown
+    song nor an earlier song of the feed ends the hold, and its title shows as text until the
+    feed lists the song. When the hold ends, nothing is shown, so the feed's own item or the
+    station shows: the feed also lists songs that never air, and the stream is the proof.
+
+    When the feed gives (nearly) every song the same length, the length is a placeholder: no
+    progress bar, and a song stays until the stream says otherwise, up to ``HOLD_CAP_SECONDS``.
 
     :param timeline: The timed songs of the feed.
     :param flips: The titles heard, oldest first.
@@ -325,14 +342,45 @@ def shown_item(  # noqa: PLR0913 - the inputs of one decision, none of them stat
     :param now: The current time, in seconds since the epoch.
     :param delay: How far behind the feed the stream is, for a song without a flip.
     :param proven: Whether a flip named a song of this stream before.
+    :param station: The name of the station, whose name in a title is no artist.
     """
     songs = list(timeline)
-    held = _flip_held(songs, flips, held)
-    if held and held.icy and now <= held.until:
+    placeholder = helpers.placeholder_lengths(songs)
+    held = _flip_held(songs, flips, held, placeholder=placeholder)
+    if (
+        held
+        and held.icy
+        and held.item
+        and now <= held.until
+        and not _replaced(songs, flips, held, held.item, station)
+    ):
         return held
-    if proven and (text := _text_held(songs, flips, held, now)):
-        return text
-    return _clock_held(songs, held, now, now - delay)
+    if proven:
+        return _text_held(songs, flips, held, now, station)
+    return _clock_held(songs, held, now - delay, placeholder=placeholder)
+
+
+def _song_flip(flip: Flip, station: str) -> bool:
+    """Return whether a flip is a title with an artist: no first title, station name or ad marker."""
+    shown = None if flip.first else helpers.split_stream_title(flip.title, station)
+    return shown is not None and shown.artist is not None
+
+
+def _replaced(
+    songs: list[Item], flips: Sequence[Flip], held: Held, shown: Item, station: str
+) -> bool:
+    """
+    Return whether a newer song flip ends the hold of a song.
+
+    The flip must name neither the shown song nor an earlier song of the feed (a stale title).
+    """
+    return any(
+        flip.time > held.flip_time
+        and _song_flip(flip, station)
+        and not names_item(shown, flip.title)
+        and not any(i.start < shown.start and names_item(i, flip.title) for i in songs)
+        for flip in flips
+    )
 
 
 def _steps_back(held: Held | None, item: Item) -> bool:
@@ -342,14 +390,17 @@ def _steps_back(held: Held | None, item: Item) -> bool:
     A song of the clock only gives way to one that ended before it started: a jingle that
     plays inside a song is not an earlier song.
     """
-    if not (held and held.item):
+    shown = (held.item or held.last_item) if held else None
+    if not (held and shown):
         return False
     if not held.icy:
-        return item.stop <= held.item.start
-    return item.start < held.item.start or item == held.item
+        return item.stop <= shown.start
+    return item.start < shown.start or item == shown
 
 
-def _flip_held(songs: list[Item], flips: Sequence[Flip], held: Held | None) -> Held | None:
+def _flip_held(
+    songs: list[Item], flips: Sequence[Flip], held: Held | None, *, placeholder: bool
+) -> Held | None:
     """Return the song shown after the flips: the latest song they name, or what was shown."""
     for flip in flips:
         if held and flip.time <= held.flip_time:
@@ -358,42 +409,71 @@ def _flip_held(songs: list[Item], flips: Sequence[Flip], held: Held | None) -> H
         # a heard song overrides the clock, which is a guess, but never goes back on another heard
         if item is None or (held and held.icy and _steps_back(held, item)):
             continue
-        until = flip.time + item.duration
-        if flip.first:
-            # heard from the middle, the song ends sooner than a whole song after the flip
-            until = min(until, item.stop + TUNE_IN_RELEASE_SECONDS)
-        until += HOLD_EXTRA_SECONDS
-        # the first title of a stream is not the start of its song: no progress bar
-        heard = None if flip.first else flip.time
-        held = Held(item, heard, until, icy=True, flip_time=flip.time)
+        if placeholder:
+            until = flip.time + HOLD_CAP_SECONDS
+        else:
+            until = flip.time + item.duration
+            if flip.first:
+                # heard from the middle, the song ends sooner than a whole song after the flip
+                until = min(until, item.stop + TUNE_IN_RELEASE_SECONDS)
+            until += HOLD_EXTRA_SECONDS
+        # the first title of a stream is not the start of its song, and a placeholder length
+        # is no length: no progress bar
+        heard = None if flip.first or placeholder else flip.time
+        held = Held(item, heard, until, icy=True, flip_time=flip.time, last_item=item)
     return held
 
 
 def _text_held(
-    songs: list[Item], flips: Sequence[Flip], held: Held | None, now: float
+    songs: list[Item], flips: Sequence[Flip], held: Held | None, now: float, station: str
 ) -> Held | None:
-    """Return the newest title that names no song, as text; None when there is none to show."""
-    fresh = [f for f in flips if f.time > (held.flip_time if held else 0) and not f.first]
-    if not fresh or now - fresh[-1].time >= TEXT_SECONDS or _match(songs, fresh[-1]):
-        return None
-    until = fresh[-1].time + TEXT_SECONDS
-    return Held(None, None, until, icy=True, text=fresh[-1].title, flip_time=fresh[-1].time)
+    """Return the newest song flip no song names, as text; None when there is none to show."""
+    last = (held.item or held.last_item) if held else None
+    floor = held.flip_time if held else 0.0
+    for flip in reversed(flips):
+        if flip.time <= floor or now - flip.time >= HOLD_CAP_SECONDS:
+            break
+        if not _song_flip(flip, station) or _match(songs, flip):
+            continue
+        # the song before again, after a title that named none, is no new song
+        if last and names_item(last, flip.title):
+            continue
+        until = flip.time + HOLD_CAP_SECONDS
+        return Held(None, None, until, icy=True, text=flip.title, flip_time=floor, last_item=last)
+    return None
 
 
-def _clock_held(songs: list[Item], held: Held | None, now: float, behind: float) -> Held | None:
+def _clock_held(
+    songs: list[Item], held: Held | None, behind: float, *, placeholder: bool
+) -> Held | None:
     """Return the song that played at a time, without a bar; the one shown while it still plays."""
-    covering = [item for item in songs if item.start <= behind < item.stop]
+    # a placeholder length is no end: a song ends when the next one listed starts
+    ends = {
+        item: min(
+            (s.start for s in songs if s.start > item.start), default=item.start + HOLD_CAP_SECONDS
+        )
+        if placeholder
+        else item.stop
+        for item in songs
+    }
+    covering = [item for item in songs if item.start <= behind < ends[item]]
     if not covering:
         return None
     item = max(covering, key=lambda item: item.start)
     # a song that plays inside the one shown (a jingle) does not replace it; one that
     # starts before the shown song ends and runs on does
-    if held and not held.icy and held.item in covering and item.stop <= held.item.stop:
+    if (
+        held
+        and not held.icy
+        and held.item
+        and held.item in covering
+        and ends[item] <= ends[held.item]
+    ):
         return held
     if _steps_back(held, item):
         return None if held and held.icy else held
-    # made now: the flips before this moment were weighed when the clock chose it
-    return Held(item, None, item.stop, flip_time=now)
+    # the flips are weighed again on every call, so the time of the last matched one stays
+    return Held(item, None, ends[item], flip_time=held.flip_time if held else 0.0)
 
 
 def metadata_of(held: Held, now: float, station: str = "") -> StreamMetadata | None:

@@ -8,7 +8,7 @@ import re
 import unicodedata
 import zlib
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, fields
 from typing import Any
 
@@ -125,6 +125,9 @@ HAS_SONG_TIMES = has_song_times(StreamMetadata)
 MIN_POLL_SECONDS = 10
 MAX_POLL_SECONDS = 300
 DEFAULT_POLL_SECONDS = 30
+# a feed with at least this many songs, this share of them one length, gives placeholder lengths
+PLACEHOLDER_MIN_SONGS = 3
+PLACEHOLDER_SHARE = 0.8
 
 
 @dataclass(frozen=True)
@@ -527,6 +530,21 @@ class Item:
         return round(self.stop - self.start)
 
 
+def placeholder_lengths(items: Sequence[Item]) -> bool:
+    """
+    Return whether the feed gives its songs a placeholder length: nearly all the same.
+
+    Some stations list every song as 180 or 200 seconds, whatever it plays; such a length
+    says nothing about when the song ends.
+
+    :param items: The timed songs of the feed.
+    """
+    if len(items) < PLACEHOLDER_MIN_SONGS:
+        return False
+    common = Counter(item.duration for item in items).most_common(1)[0][1]
+    return common >= PLACEHOLDER_SHARE * len(items)
+
+
 def timed_item(raw: Any) -> Item | None:
     """
     Return a song of the feed with its start and end, or None when it lacks either.
@@ -666,8 +684,11 @@ def _values(value: Any) -> Iterable[Any]:
 
 
 def _text(value: Any) -> str:
-    """Return a feed value as stripped text, or an empty text when it is none."""
-    return value.strip() if isinstance(value, str) else ""
+    """Return a feed value as stripped text without control characters, or empty when none."""
+    if not isinstance(value, str):
+        return ""
+    # a title of one control character (an advert marker) is no title; line breaks stay
+    return "".join(c for c in value if c.isspace() or unicodedata.category(c) != "Cc").strip()
 
 
 def _epoch(value: Any) -> float | None:

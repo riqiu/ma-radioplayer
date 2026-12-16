@@ -810,7 +810,7 @@ async def test_heard_song_follows_the_stream(
     """The song shown changes when the listener hears the title, not when the feed lists it."""
     clock = [1010.0]
     monkeypatch.setattr("radioplayer.time.time", lambda: clock[0])
-    one = _song(800, "Old Song", "OLD", 1000)
+    one = _song(790, "Old Song", "OLD", 1000)
     two = _song(1000, "Arme Joe", "NOORDKAAP", 1200)
     three = _song(1200, "Next Song", "NEXT", 1400)
     before: dict[str, Any] = {"results": {"previous": [one], "now": two}, "pollNext": 6000}

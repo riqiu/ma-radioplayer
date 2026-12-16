@@ -22,6 +22,12 @@ the programme.
   lasts. HLS stations follow the feed with a fixed delay, without a progress bar; their stream
   titles show only when the feed has nothing (below). On other stations without usable titles the
   song follows the feed with a fixed delay too, as the exact moment is not known.
+  Once a station's stream titles have named a song of the feed, only the stream decides what
+  shows: a song the feed lists but the station never airs is not shown, and a title the feed does
+  not list yet shows as text (artist and title, no cover) until the feed lists it.
+- **No progress bar when the feed's lengths are placeholders:** some stations give every song
+  the same length (180 or 200 seconds, whatever plays). The song then shows without a bar and
+  stays until the stream names the next one, for 12 minutes at most.
 - **Progress on Music Assistant 2.10:** the song changes when the feed lists it, and the
   player shows how far it is from the start and end the feed gives.
 - **Between songs** (adverts, news, talk): the name of the programme or the station, with its
@@ -168,6 +174,10 @@ it, and uses that title only while the feed fails.
   live stations change, only own stations play.
 - The feed and the audio are not in exact sync: a new song can show some seconds early or
   late.
+- A station whose stream titles name no song (an id or an advert marker only) can't be checked
+  against the air: it may show a song the feed lists but the station never plays, and, when
+  its lengths are placeholders, no progress bar.
+- Recently played lists what the feed lists, including songs a station never aired.
 
 ## Development
 

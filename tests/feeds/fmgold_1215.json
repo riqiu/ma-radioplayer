@@ -1,0 +1,82 @@
+{
+ "feed": [
+  {
+   "t": 0,
+   "now": {
+    "type": "PE_E",
+    "name": "DEZE IS VOOR JULIA",
+    "artistName": "DE ROMEO''S",
+    "startTime": "1797344905",
+    "stopTime": "1797345085",
+    "song": true
+   }
+  },
+  {
+   "t": 0,
+   "now": {
+    "type": "PE_E",
+    "name": "GIVE ME HOPE JOHANNA",
+    "artistName": "EDDY GRANT",
+    "startTime": "1797345106",
+    "stopTime": "1797345286",
+    "song": true
+   }
+  },
+  {
+   "t": 0,
+   "now": {
+    "type": "PE_E",
+    "name": "TANDEM",
+    "artistName": "STAMPEN",
+    "startTime": "1797345327",
+    "stopTime": "1797345507",
+    "song": true
+   }
+  },
+  {
+   "t": 0,
+   "now": {
+    "type": "PE_E",
+    "name": "\u0004",
+    "artistName": "Uw reclame in dit blok? mail publiciteit@radiofmgold.be",
+    "startTime": "1797345525",
+    "stopTime": "1797345705",
+    "song": true
+   }
+  },
+  {
+   "t": 0,
+   "now": {
+    "type": "PE_E",
+    "name": "CECILIA",
+    "artistName": "SIMON",
+    "startTime": "1797345650",
+    "stopTime": "1797345830",
+    "song": true
+   }
+  },
+  {
+   "t": 0,
+   "now": {
+    "type": "PE_E",
+    "name": "IN THE ARMY NOW",
+    "artistName": "STATUS QUO",
+    "startTime": "1797345828",
+    "stopTime": "1797346008",
+    "song": true
+   }
+  },
+  {
+   "t": 0,
+   "now": {
+    "type": "PE_E",
+    "name": "WE ZIJN ER MEE BEZIG",
+    "artistName": "BART PEETERS",
+    "startTime": "1797346053",
+    "stopTime": "1797346233",
+    "song": true
+   }
+  }
+ ],
+ "icy": []
+}
