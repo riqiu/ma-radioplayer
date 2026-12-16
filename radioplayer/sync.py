@@ -116,6 +116,8 @@ STOPWORDS: Final[frozenset[str]] = frozenset(
 MIN_ARTIST_WORD: Final[int] = 3
 # the songs of the feed kept per stream
 TIMELINE_SIZE: Final[int] = 10
+# a new stream of a station that played this recently goes on with what was shown (a speaker move)
+CARRY_SECONDS: Final[int] = 60
 
 
 @dataclass(frozen=True)
@@ -174,6 +176,25 @@ class Session:
     hls_last_segment: str | None = None
     # the segment whose title was handed over last
     hls_handed: str | None = None
+    # when the provider last showed something for this stream
+    seen: float = 0.0
+
+    def carry(self, before: Session | None, now: float) -> Session:
+        """
+        Go on from the last stream of the same station, as after a speaker move.
+
+        The station stays proven: the feed alone never decides there again. Shortly after, the
+        song shown stays too, until the stream names the next: the title of the song that plays
+        on is often lost when the new stream starts.
+
+        :param before: The last session of the station, if any.
+        :param now: The current time, in seconds since the epoch.
+        """
+        if before is not None:
+            self.proven = before.proven
+            if now - before.seen <= CARRY_SECONDS:
+                self.held, self.timeline = before.held, dict(before.timeline)
+        return self
 
     def clear_hls(self, source: str | None = None) -> None:
         """

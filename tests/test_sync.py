@@ -550,6 +550,41 @@ def _song(title: str, artist: str, start: float, stop: float) -> Item:
     return Item(start, stop, title, artist, None)
 
 
+def test_speaker_move_goes_on_with_the_song() -> None:
+    """A new stream of a proven station keeps its song, never the feed's, until a title names one."""
+    one = _song("Song One", "ART", 1000, 1180)
+    queued = _song("Never Aired", "BAD", 1180, 1360)
+    two = _song("Song Two", "ART", 1240, 1420)
+    before = Session(proven=True, timeline={one.start: one})
+    before.held = shown_item([one], [Flip("ART - Song One", 1010)], None, 1011, 20, proven=True)
+    before.seen = 1100
+    assert before.held is not None
+    assert before.held.item == one
+    # the move: the title of the song that plays on is lost on the new stream
+    moved = Session().carry(before, 1110)
+    moved.timeline[queued.start] = queued
+    held = shown_item(moved.timeline.values(), [], moved.held, 1200, 20, proven=moved.proven)
+    assert held is not None
+    assert held.item == one
+    # the first title of the new stream names the next song: it shows, the queued one never did
+    moved.timeline[two.start] = two
+    flips = [Flip("ART - Song Two", 1250, first=True)]
+    held = shown_item(moved.timeline.values(), flips, held, 1251, 20, proven=True)
+    assert held is not None
+    assert held.item == two
+
+
+def test_late_new_stream_keeps_only_the_proof() -> None:
+    """A station played again later shows no song of the feed alone, nor the old one."""
+    queued = _song("Never Aired", "BAD", 2000, 2180)
+    before = Session(proven=True, seen=1100)
+    before.held = Held(_song("Song One", "ART", 1000, 1180), 1000, 1800, icy=True)
+    again = Session().carry(before, 2010)
+    assert (again.proven, again.held, again.timeline) == (True, None, {})
+    assert shown_item([queued], [], None, 2050, 20, proven=again.proven) is None
+    assert Session().carry(None, 2010).proven is False
+
+
 def test_stale_title_shows_no_text_after_the_hold() -> None:
     """A title of an earlier song sent again neither ends a hold nor shows as text after it."""
     one = _song("Song One", "ART", 1000, 1200)

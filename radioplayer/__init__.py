@@ -178,6 +178,8 @@ class RadioplayerProvider(MusicProvider):
     _names: dict[str, str]
     # per playing stream, by the id of its stream details, until these are gone
     _sessions: dict[int, Session]
+    # the last session of each station, for a new stream of it to go on from
+    _last: dict[str, Session]
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
         """Return the settings of the provider: the countries to search and own stations."""
@@ -221,6 +223,7 @@ class RadioplayerProvider(MusicProvider):
         self._wait_until = 0.0
         self._names = {}
         self._sessions = {}
+        self._last = {}
 
     @property
     def max_concurrent_streams(self) -> None:
@@ -520,10 +523,13 @@ class RadioplayerProvider(MusicProvider):
         session = self._sessions.get(key)
         if session is None:
             weakref.finalize(streamdetails, self._sessions.pop, key, None)
-        if session is None:
-            session = self._sessions[key] = Session()
+            session = Session()
         elif session.restarted(elapsed_time):
-            session = self._sessions[key] = Session.start(streamdetails.data)
+            session = Session.start(streamdetails.data)
+        else:
+            return session
+        session.carry(self._last.get(streamdetails.item_id), time.time())
+        self._sessions[key] = self._last[streamdetails.item_id] = session
         return session
 
     async def _update_stream_metadata(
@@ -536,6 +542,7 @@ class RadioplayerProvider(MusicProvider):
         if ids is None:
             return
         session = self._session(streamdetails, elapsed_time)
+        session.seen = now
         heard = enabled()
         if heard:
             kind = session.observe(
