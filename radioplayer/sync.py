@@ -27,6 +27,7 @@ the pure function ``shown_item``; ``Session`` holds what it needs per stream.
 
 from __future__ import annotations
 
+import logging
 import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -42,6 +43,8 @@ from music_assistant_models.enums import StreamType
 
 from music_assistant.controllers.streams import constants
 from music_assistant.controllers.streams.constants import STREAMDETAILS_INBAND_TITLE_KEY
+
+LOGGER = logging.getLogger(__name__)
 
 try:
     from music_assistant.controllers.streams.inband_titles import (
@@ -243,6 +246,9 @@ class Session:
             if record and (first or heard):
                 self.flips.append(Flip(title, now, first))
                 self.opened = True
+            # to compare the titles of a stream with the flips taken from them
+            kind = "flip, first" if first else "flip" if heard else "no flip, never heard"
+            LOGGER.debug("Title %r: %s", title, kind if record else "no flip (HLS)")
         if title is not None:
             self.last_inband = title
         self.snapshot = {

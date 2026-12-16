@@ -729,6 +729,11 @@ class RadioplayerProvider(MusicProvider):
             if current and metadata and song_times_changed(current, metadata):
                 copy_song_times(metadata, current)
             return
+        self.logger.debug(
+            "Shows %s: %s",
+            streamdetails.item_id,
+            f"{metadata.artist} - {metadata.title}" if metadata else None,
+        )
         session.last_metadata = metadata
         streamdetails.stream_metadata = metadata
         if metadata and metadata.artist and not metadata.image_url:
