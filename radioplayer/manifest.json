@@ -3,7 +3,7 @@
   "domain": "radioplayer",
   "stage": "beta",
   "name": "Radioplayer",
-  "description": "Radio stations from Radioplayer in 13 European countries: search them, browse them by country or add your own. Shows the artist, title and cover of the song on air from the public Radioplayer feed, checked against the station's own stream so songs that never air are not shown, and the songs each station played last; a song opens the matching tracks of your other music providers.",
+  "description": "Listen to 7,000+ European radio stations and always see the song that's really on air. Artist, title and cover from Radioplayer, checked against the station's own stream, plus recently played songs to replay from your other providers.",
   "codeowners": ["@riqiu"],
   "provides": ["radio"],
   "requirements": [],
