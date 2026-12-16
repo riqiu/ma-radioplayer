@@ -780,7 +780,7 @@ def test_clock_keeps_the_flips_to_weigh_again() -> None:
     assert (held.item, held.icy, held.heard) == (real, True, 2000)
 
 
-def _run(
+def _run(  # noqa: PLR0913 - a driver of the proof, the inputs of one run
     proof: Proof,
     flips: list[Flip],
     songs: list[Item],
