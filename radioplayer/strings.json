@@ -26,6 +26,6 @@
   },
   "manifest": {
     "name": "Radioplayer",
-    "description": "Radio stations from Radioplayer, found by search or listed by you, showing the artist, title and cover of what plays now from the public Radioplayer feed."
+    "description": "Listen to 7,000+ European radio stations and always see the song that's really on air. Artist, title and cover from Radioplayer, checked against the station's own stream, plus recently played songs to replay from your other providers."
   }
 }
